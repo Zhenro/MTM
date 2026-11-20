@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MU The Matrix — Race Command Center v2.0 (Lvl 1800)</title>
+  <title>MU The Matrix — Top 100 Race Command Center (Lvl 1800)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
@@ -44,15 +44,15 @@
           <div class="flex items-center gap-2">
             <h1 class="text-lg font-extrabold tracking-tight text-white">MU RACE COMMAND CENTER</h1>
             <span class="px-2.5 py-0.5 text-xs font-bold rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-              META: LVL <span id="navTargetLvl">1800</span>
+              TOP 100 • META LVL <span id="navTargetLvl">1800</span>
             </span>
             <span id="liveSseBadge" class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
               <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span> LIVE
             </span>
           </div>
           <p class="text-xs text-slate-400">
-            Smart Polling (16 Razas • 800 PJs) • Último corte web: <span id="lastWebUpdate" class="mono text-amber-400 font-semibold">Cargando...</span>
-            • Snapshots: <span id="snapshotCount" class="mono text-slate-300">0</span>
+            Top 100 Unificado (16 Razas) • Último corte oficial: <span id="lastWebUpdate" class="mono text-amber-400 font-semibold">Cargando...</span>
+            • Cortes registrados: <span id="snapshotCount" class="mono text-slate-300">0</span>
           </p>
         </div>
       </div>
@@ -67,7 +67,7 @@
           <svg id="refreshIcon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
-          <span>Forzar Escaneo</span>
+          <span>Sincronizar Corte</span>
         </button>
 
         <button onclick="sendDiscordSnapshot()" class="px-3.5 py-2 rounded-lg bg-indigo-600/90 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center gap-1.5 transition shadow-lg shadow-indigo-900/30">
@@ -125,7 +125,7 @@
               <h3 class="text-base font-bold text-white flex items-center gap-2">
                 ⚔️ Radar de Amenazas &amp; Competidores Directos
               </h3>
-              <p class="text-xs text-slate-400">Brecha exacta y cálculo de tiempo de alcance contra tus 5 PJs</p>
+              <p class="text-xs text-slate-400">Brecha exacta en % EXP contra el líder de tu Party</p>
             </div>
             <span class="text-xs px-2 py-1 rounded bg-rose-500/15 text-rose-400 border border-rose-500/30 font-semibold">
               Top Rivales
@@ -141,7 +141,7 @@
                   <th class="py-2.5 px-2">Lvl Total</th>
                   <th class="py-2.5 px-2">Master Exp</th>
                   <th class="py-2.5 px-2">Δ Corte</th>
-                  <th class="py-2.5 px-2">Brecha / Amenaza</th>
+                  <th class="py-2.5 px-2">Brecha vs #1 Party</th>
                 </tr>
               </thead>
               <tbody id="rivalsTableBody" class="divide-y divide-slate-800/60">
@@ -152,12 +152,12 @@
         </div>
       </div>
 
-      <!-- Right: Progression Chart -->
+      <!-- Right: Progression / Head-to-Head Chart -->
       <div class="lg:col-span-6 glass rounded-2xl p-5 flex flex-col justify-between">
         <div class="flex items-center justify-between mb-3">
           <div>
-            <h3 class="text-base font-bold text-white">📈 Curva de Velocidad (Snapshots en el Tiempo)</h3>
-            <p class="text-xs text-slate-400">Evolución de Puntaje de Carrera (Nivel Total + % Exp) en cada actualización</p>
+            <h3 id="chartTitle" class="text-base font-bold text-white">📊 Comparativa Top 10 Carrera (Tu Party vs Rivales)</h3>
+            <p id="chartSubtitle" class="text-xs text-slate-400">Verde = Miembros de tu Party • Rojo = Rivales infiltrados en el Top 10</p>
           </div>
         </div>
         <div class="relative h-72 w-full">
@@ -166,20 +166,21 @@
       </div>
     </section>
 
-    <!-- SECTION 3: UNIFIED RACE LEADERBOARD (ALL 16 CLASSES) -->
+    <!-- SECTION 3: UNIFIED TOP 100 RACE LEADERBOARD -->
     <section class="glass rounded-2xl p-6">
       <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
         <div>
-          <h3 class="text-lg font-bold text-white">🏆 Ranking General de la Carrera (Unificado 16 Razas)</h3>
+          <h3 class="text-lg font-bold text-white">🏆 Top 100 de la Carrera (Unificado 16 Razas)</h3>
           <p class="text-xs text-slate-400">
-            Ordena a los 800 jugadores activos de las 16 razas por <b>Nivel Total + % Master Exp</b> sin importar cuántos Grand Resets tengan.
+            Muestra exclusivamente al <b>Top 100 real de la carrera</b> ordenado por <b>Nivel Total + % Master Exp</b>.
           </p>
         </div>
 
         <div class="flex flex-wrap items-center gap-3">
           <input id="searchInput" oninput="renderLeaderboard()" type="text" placeholder="Buscar PJ o Clase..." class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500" />
           <select id="filterMode" onchange="renderLeaderboard()" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none">
-            <option value="all">Todos (Top 100 Carrera)</option>
+            <option value="all">Top 100 Carrera</option>
+            <option value="top25">Solo Top 25 Carrera</option>
             <option value="party_rivals">Solo Mi Party + Rivales Vigilados</option>
             <option value="party">Solo Mi Party (5 PJs)</option>
           </select>
@@ -197,7 +198,7 @@
               <th class="py-3 px-3">Master Exp %</th>
               <th class="py-3 px-3">Δ Último Corte</th>
               <th class="py-3 px-3">Ritmo (Exp/h)</th>
-              <th class="py-3 px-3">ETA Próx. Lvl</th>
+              <th class="py-3 px-3">Próx. Nivel</th>
               <th class="py-3 px-3">Falta p/ 1800</th>
             </tr>
           </thead>
@@ -248,9 +249,6 @@
         <div>
           <label class="block text-indigo-300 font-semibold mb-1">🔔 Reemplazar URL de Webhook de Discord (Opcional)</label>
           <input id="cfgWebhook" type="password" placeholder="Ya configurado en servidor (Dejar vacío para mantener actual)" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-indigo-500/40 text-white mono" />
-          <p class="text-[11px] text-slate-400 mt-1">
-            Por seguridad, la URL del Webhook nunca se expone públicamente en la web.
-          </p>
         </div>
 
         <div class="space-y-2 pt-1">
@@ -364,9 +362,7 @@
             }
           } catch (err) {}
         });
-      } catch (e) {
-        console.warn('SSE fallback to polling');
-      }
+      } catch (e) {}
     }
 
     async function triggerRefresh(force = true) {
@@ -379,9 +375,12 @@
         const data = await res.json();
         appState = data.state;
         renderAll();
-        showToast(`✅ Ranking sincronizado (${appState.meta.totalTrackedPlayers} PJs • Corte web: ${appState.meta.lastWebUpdate || 'Actual'})`);
+        const msg = data.result && data.result.message
+          ? `ℹ️ ${data.result.message}`
+          : `✅ Top ${appState.meta.totalTrackedPlayers} sincronizado (Corte oficial: ${appState.meta.lastWebUpdate || 'Actual'})`;
+        showToast(msg);
       } catch (e) {
-        showToast('❌ Error al actualizar el ranking');
+        showToast('❌ Error al sincronizar el ranking');
       } finally {
         btn.disabled = false;
         icon.classList.remove('animate-spin');
@@ -403,7 +402,7 @@
           showToast(`⚠️ Discord: ${data.reason || 'Error al enviar'}`);
         }
       } catch (e) {
-        showToast('❌ Error de red al probar Webhook de Discord');
+        showToast('❌ Error de red al enviar a Discord');
       }
     }
 
@@ -460,14 +459,14 @@
       if (!appState) return;
       document.getElementById('navTargetLvl').textContent = appState.config.targetLevel || 1800;
       document.getElementById('lastWebUpdate').textContent = appState.meta.lastWebUpdate || 'Sincronizando...';
-      document.getElementById('snapshotCount').textContent = appState.meta.snapshotCount || 0;
+      document.getElementById('snapshotCount').textContent = appState.meta.snapshotCount || 1;
 
       const dBadge = document.getElementById('discordStatusBadge');
       if (appState.config.hasDiscordWebhook) {
         dBadge.textContent = '🔔 Webhook Discord: Activo';
         dBadge.className = 'text-xs mono px-3 py-1.5 rounded-lg bg-emerald-950/70 border border-emerald-500/30 text-emerald-300';
       } else {
-        dBadge.textContent = '⚠️ Webhook Discord: No configurado';
+        dBadge.textContent = '⚠️ Webhook Discord: Configurar en Render';
         dBadge.className = 'text-xs mono px-3 py-1.5 rounded-lg bg-amber-950/70 border border-amber-500/30 text-amber-300';
       }
 
@@ -495,7 +494,7 @@
         const delta = m.lastDeltaExp || 0;
         const deltaBadge = delta > 0
           ? `<span class="text-emerald-400 font-bold">+${delta.toFixed(2)}%</span>`
-          : `<span class="text-slate-400">0.00%</span>`;
+          : `<span class="text-slate-400">En espera corte</span>`;
 
         const rankBadge = m.raceRank === 1
           ? `<span class="px-2 py-0.5 rounded-full text-xs font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40">🥇 #1 CARRERA</span>`
@@ -503,7 +502,7 @@
 
         const stagnantAlert = m.isStagnant
           ? `<div class="mt-2 px-2 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-semibold flex items-center gap-1">
-               ⚠️ 0% EXP en último corte (¿AFK/DC?)
+               ⚠️ 0% EXP en nuevo corte (¿AFK/DC?)
              </div>`
           : '';
 
@@ -556,12 +555,12 @@
 
             <div class="mt-3 pt-3 border-t border-slate-800/80 grid grid-cols-2 gap-2 text-[11px]">
               <div>
-                <span class="text-slate-500 block">Último Corte</span>
+                <span class="text-slate-500 block">Δ Último Corte</span>
                 <span class="mono">${deltaBadge}</span>
               </div>
               <div class="text-right">
-                <span class="text-slate-500 block">Ritmo / Hora</span>
-                <span class="mono text-indigo-300 font-semibold">${m.expPerHour ? m.expPerHour + '%/h' : 'Calculando...'}</span>
+                <span class="text-slate-500 block">Falta p/ ${target}</span>
+                <span class="mono text-slate-200 font-semibold">${(target - (m.score || 1750)).toFixed(2)} lvls</span>
               </div>
             </div>
           </div>
@@ -571,7 +570,7 @@
 
     function renderRivalsRadar() {
       const tbody = document.getElementById('rivalsTableBody');
-      const competitors = (appState.competitors || []).slice(0, 10);
+      const competitors = (appState.competitors || []).slice(0, 8);
       const topPartyScore = appState.partyMembers && appState.partyMembers.length > 0
         ? appState.partyMembers[0].score
         : 1750;
@@ -617,8 +616,10 @@
       const mode = document.getElementById('filterMode').value;
       const target = appState.config.targetLevel || 1800;
 
-      let list = appState.leaderboard || [];
-      if (mode === 'party_rivals') {
+      let list = (appState.leaderboard || []).slice(0, 100);
+      if (mode === 'top25') {
+        list = list.slice(0, 25);
+      } else if (mode === 'party_rivals') {
         list = list.filter(p => p.isParty || p.isRival);
       } else if (mode === 'party') {
         list = list.filter(p => p.isParty);
@@ -651,7 +652,7 @@
 
         const speedHtml = p.expPerHour
           ? `<span class="mono text-indigo-300 font-semibold">${p.expPerHour}% /h</span>`
-          : `<span class="text-slate-500">Esperando corte</span>`;
+          : `<span class="text-slate-500">En espera corte</span>`;
 
         const etaNext = p.etaNextLevelHours
           ? `<span class="mono text-emerald-300">~${p.etaNextLevelHours}h</span>`
@@ -694,17 +695,74 @@
     function renderChart() {
       const ctx = document.getElementById('raceChart').getContext('2d');
       const series = appState.chartSeries || [];
+      const basePoints = series.find(s => s.points && s.points.length > 0)?.points || [];
 
       if (raceChartInstance) {
         raceChartInstance.destroy();
       }
 
-      const basePoints = series.find(s => s.points && s.points.length > 0)?.points || [];
-      const labels = basePoints.map(pt => {
-        const d = new Date(pt.timestamp);
-        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      });
+      // If we only have 1 distinct cut so far, display a crisp Horizontal Bar Chart of Top 10 Race Contestants!
+      if (basePoints.length <= 1) {
+        document.getElementById('chartTitle').textContent = '📊 Batalla Top 10 en Vivo (% Master Exp del Nivel Actual)';
+        document.getElementById('chartSubtitle').textContent = 'Verde = Tus 5 Personajes • Rojo = Rivales infiltrados en el Top 10';
 
+        const top10 = (appState.leaderboard || []).slice(0, 10);
+        const labels = top10.map(p => `#${p.raceRank} ${p.name} (Lvl ${p.totalLevel})`);
+        const dataVals = top10.map(p => p.masterExp);
+        const bgColors = top10.map(p => p.isParty ? 'rgba(16, 185, 129, 0.85)' : 'rgba(244, 63, 94, 0.75)');
+        const borderColors = top10.map(p => p.isParty ? '#10b981' : '#f43f5e');
+
+        raceChartInstance = new Chart(ctx, {
+          type: 'bar',
+          data: {
+            labels,
+            datasets: [{
+              label: '% Master Exp',
+              data: dataVals,
+              backgroundColor: bgColors,
+              borderColor: borderColors,
+              borderWidth: 1.5,
+              borderRadius: 6
+            }]
+          },
+          options: {
+            indexAxis: 'y',
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false },
+              tooltip: {
+                callbacks: {
+                  label: (context) => ` Master Exp: ${context.parsed.x.toFixed(2)}% (Falta ${(100 - context.parsed.x).toFixed(2)}%)`
+                }
+              }
+            },
+            scales: {
+              x: {
+                min: Math.max(0, Math.floor(Math.min(...dataVals) - 5)),
+                max: 100,
+                ticks: {
+                  color: '#94a3b8',
+                  font: { size: 10 },
+                  callback: (v) => v + '%'
+                },
+                grid: { color: 'rgba(255,255,255,0.06)' }
+              },
+              y: {
+                ticks: { color: '#e2e8f0', font: { size: 11, weight: 'bold' } },
+                grid: { display: false }
+              }
+            }
+          }
+        });
+        return;
+      }
+
+      // When 2+ distinct cuts exist, render the Multi-Line Progression Chart
+      document.getElementById('chartTitle').textContent = '📈 Curva de Velocidad (Evolución por Cortes)';
+      document.getElementById('chartSubtitle').textContent = 'Progreso acumulado de Nivel Total + % Exp en cada corte de la web';
+
+      const labels = basePoints.map(pt => pt.webUpdateTime || new Date(pt.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       const partyColors = ['#10b981', '#34d399', '#06b6d4', '#3b82f6', '#a855f7'];
       const rivalColors = ['#f43f5e', '#fb923c', '#eab308', '#94a3b8', '#64748b'];
 

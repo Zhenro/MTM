@@ -3,7 +3,7 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 
-// Load local .env file if present (Zero-dependency dotenv loader)
+// Zero-dependency .env loader
 const ENV_PATH = path.join(__dirname, '.env');
 if (fs.existsSync(ENV_PATH)) {
   const lines = fs.readFileSync(ENV_PATH, 'utf8').split(/\r?\n/);
@@ -23,6 +23,10 @@ if (fs.existsSync(ENV_PATH)) {
 
 const PORT = process.env.PORT || 3000;
 const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
+const REMOTE_SYNC_URL = process.env.REMOTE_SYNC_URL || ''; // e.g., https://mtm-g18b.onrender.com
+const IS_RENDER = Boolean(process.env.RENDER);
+const TOP_LIMIT = 100; // Strictly keep Top 100 players
+
 const DATA_DIR = path.join(__dirname, 'data');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
@@ -62,12 +66,11 @@ function loadConfig() {
       fileCfg = {};
     }
   }
-  const merged = {
+  return {
     ...DEFAULT_CONFIG,
     ...fileCfg,
     discordWebhookUrl: fileCfg.discordWebhookUrl || process.env.DISCORD_WEBHOOK_URL || DEFAULT_CONFIG.discordWebhookUrl
   };
-  return merged;
 }
 
 function saveConfig(cfg) {
@@ -76,25 +79,33 @@ function saveConfig(cfg) {
 
 function loadHistory() {
   if (!fs.existsSync(HISTORY_FILE)) {
-    const empty = { snapshots: [], latestPlayers: [], lastFetchAt: null, lastWebUpdate: null };
+    const empty = { snapshots: [], latestPlayers: [], lastFetchAt: null, lastWebUpdate: null, lastFetchSource: 'seed' };
     fs.writeFileSync(HISTORY_FILE, JSON.stringify(empty, null, 2));
     return empty;
   }
   try {
-    return JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
+    // Ensure latestPlayers is trimmed to TOP_LIMIT
+    if (Array.isArray(parsed.latestPlayers) && parsed.latestPlayers.length > TOP_LIMIT) {
+      parsed.latestPlayers = parsed.latestPlayers.slice(0, TOP_LIMIT);
+    }
+    return parsed;
   } catch (e) {
-    return { snapshots: [], latestPlayers: [], lastFetchAt: null, lastWebUpdate: null };
+    return { snapshots: [], latestPlayers: [], lastFetchAt: null, lastWebUpdate: null, lastFetchSource: 'error' };
   }
 }
 
 function saveHistory(hist) {
-  if (hist.snapshots.length > 500) {
-    hist.snapshots = hist.snapshots.slice(-500);
+  if (hist.snapshots && hist.snapshots.length > 300) {
+    hist.snapshots = hist.snapshots.slice(-300);
+  }
+  if (Array.isArray(hist.latestPlayers) && hist.latestPlayers.length > TOP_LIMIT) {
+    hist.latestPlayers = hist.latestPlayers.slice(0, TOP_LIMIT);
   }
   fs.writeFileSync(HISTORY_FILE, JSON.stringify(hist, null, 2));
 }
 
-// Connected SSE clients for instant real-time browser push
+// SSE Real-time clients
 const sseClients = new Set();
 
 function broadcastSSE(event, data) {
@@ -108,44 +119,68 @@ function broadcastSSE(event, data) {
   }
 }
 
-function fetchUrl(url) {
-  return new Promise((resolve, reject) => {
-    const req = https.get(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MuRaceTracker/2.0',
-        'Accept': 'text/html,application/xhtml+xml'
-      }
-    }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        return fetchUrl(res.headers.location).then(resolve).catch(reject);
-      }
-      let data = '';
-      res.on('data', chunk => data += chunk);
-      res.on('end', () => resolve(data));
-    });
-    req.on('error', reject);
-    req.setTimeout(15000, () => {
-      req.destroy(new Error('Request timeout'));
-    });
-  });
-}
+const BROWSER_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+  'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
+  'Cache-Control': 'no-cache',
+  'Pragma': 'no-cache',
+  'Sec-Ch-Ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+  'Sec-Ch-Ua-Mobile': '?0',
+  'Sec-Ch-Ua-Platform': '"Windows"',
+  'Sec-Fetch-Dest': 'document',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Site': 'none',
+  'Sec-Fetch-User': '?1',
+  'Upgrade-Insecure-Requests': '1'
+};
 
-function parsePartyMatching(html) {
-  const matches = [];
-  const marqueeMatch = html.match(/<marquee[^>]*class="party-matching-text"[^>]*>([\s\S]*?)<\/marquee>/i);
-  if (!marqueeMatch) return matches;
+async function fetchDirectOrRelay(targetUrl) {
+  // Strategy 1: Native Node 24 undici fetch with full browser headers
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const res = await fetch(targetUrl, { headers: BROWSER_HEADERS, signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const text = await res.text();
+      if (text && text.includes('rankings-table')) {
+        return { html: text, source: 'direct' };
+      }
+    }
+  } catch (e) {}
 
-  const content = marqueeMatch[1];
-  const itemRegex = /Channel\s*(\d+):\s*<img[^>]*>\s*([^<|-]+?)\s*-\s*([^<|]+?)(?:&nbsp;|\||$)/gi;
-  let m;
-  while ((m = itemRegex.exec(content)) !== null) {
-    matches.push({
-      channel: parseInt(m[1], 10),
-      player: m[2].trim(),
-      note: m[3].replace(/&nbsp;/g, '').trim()
-    });
-  }
-  return matches;
+  // Strategy 2: AllOrigins Raw Relay (when datacenter IP is challenged by Cloudflare)
+  try {
+    const relayUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    const res = await fetch(relayUrl, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const text = await res.text();
+      if (text && text.includes('rankings-table')) {
+        return { html: text, source: 'relay-allorigins' };
+      }
+    }
+  } catch (e) {}
+
+  // Strategy 3: CodeTabs Proxy Relay
+  try {
+    const relayUrl2 = `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    const res = await fetch(relayUrl2, { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const text = await res.text();
+      if (text && text.includes('rankings-table')) {
+        return { html: text, source: 'relay-codetabs' };
+      }
+    }
+  } catch (e) {}
+
+  throw new Error('Cloudflare blocked direct & relay requests from this IP');
 }
 
 function parseClassHtml(html, category) {
@@ -230,6 +265,205 @@ async function sendDiscordWebhook(webhookUrl, payload) {
   });
 }
 
+// Process a newly fetched or ingested Top 100 player list
+async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'direct', forceSnapshot = false) {
+  const config = loadConfig();
+  const history = loadHistory();
+
+  // ZERO-PLAYER GUARD: Never overwrite valid history if topPlayers is empty!
+  if (!Array.isArray(topPlayers) || topPlayers.length === 0) {
+    return {
+      status: 'blocked_or_empty',
+      recordedSnapshot: false,
+      webUpdateTime: history.lastWebUpdate,
+      totalPlayers: (history.latestPlayers || []).length,
+      message: 'Scan returned 0 players (Cloudflare protection); preserved existing Top 100 data.'
+    };
+  }
+
+  // Strictly keep Top 100
+  const trimmedPlayers = topPlayers.slice(0, TOP_LIMIT);
+  trimmedPlayers.forEach((p, idx) => {
+    p.raceRank = idx + 1;
+  });
+
+  const nowIso = new Date().toISOString();
+  const webUpdateChanged = Boolean(detectedWebUpdate && detectedWebUpdate !== history.lastWebUpdate);
+  const isFirstSnapshot = !history.snapshots || history.snapshots.length === 0;
+  const prevSnapshot = !isFirstSnapshot ? history.snapshots[history.snapshots.length - 1] : null;
+
+  let trackedDataChanged = false;
+  if (prevSnapshot && prevSnapshot.players) {
+    for (const p of trimmedPlayers) {
+      const prevP = prevSnapshot.players[p.name.toLowerCase()];
+      if (prevP && prevP.score !== p.score) {
+        trackedDataChanged = true;
+        break;
+      }
+    }
+  }
+
+  const alerts = [];
+  const stagnantNames = [];
+  const shouldAppendSnap = isFirstSnapshot || webUpdateChanged || trackedDataChanged;
+
+  if (shouldAppendSnap || forceSnapshot) {
+    const compactPlayers = {};
+    trimmedPlayers.forEach((p) => {
+      compactPlayers[p.name.toLowerCase()] = {
+        name: p.name,
+        totalLevel: p.totalLevel,
+        masterLevel: p.masterLevel,
+        masterExp: p.masterExp,
+        score: p.score,
+        raceRank: p.raceRank
+      };
+    });
+
+    if (prevSnapshot && (webUpdateChanged || trackedDataChanged)) {
+      const partySet = new Set(config.party.map(n => n.toLowerCase()));
+      const partyLines = [];
+      const stagnantMembers = [];
+      const levelUpMembers = [];
+
+      for (const memberName of config.party) {
+        const key = memberName.toLowerCase();
+        const curr = compactPlayers[key];
+        const prev = prevSnapshot.players[key];
+        if (!curr) continue;
+
+        if (prev) {
+          const diffScore = Number((curr.score - prev.score).toFixed(4));
+          const diffExpPoints = Number((diffScore * 100).toFixed(2));
+          const rankDiff = prev.raceRank - curr.raceRank;
+
+          if (curr.totalLevel > prev.totalLevel) {
+            levelUpMembers.push(`🎉 **${curr.name}** subió a **Nivel ${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%)!`);
+          }
+
+          if (diffExpPoints <= 0.001 && curr.totalLevel < config.targetLevel) {
+            stagnantNames.push(curr.name);
+            stagnantMembers.push(`⚠️ **${curr.name}** ganó \`0.00%\` en este corte (Lvl ${curr.totalLevel} - ${curr.masterExp.toFixed(2)}%). ¡Verificar spot/DC!`);
+          }
+
+          const sign = diffExpPoints > 0 ? `+${diffExpPoints.toFixed(2)}%` : `${diffExpPoints.toFixed(2)}%`;
+          const rankBadge = rankDiff > 0 ? `(🔼+${rankDiff})` : rankDiff < 0 ? `(🔽${rankDiff})` : `(=)`;
+          partyLines.push(`• **#${curr.raceRank} ${curr.name}**: Lvl **${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%) — \`${sign}\` ${rankBadge}`);
+        } else {
+          partyLines.push(`• **#${curr.raceRank} ${curr.name}**: Lvl **${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%)`);
+        }
+      }
+
+      const overtakeAlerts = [];
+      for (const p of trimmedPlayers.slice(0, 25)) {
+        const key = p.name.toLowerCase();
+        if (partySet.has(key)) continue;
+        const prevRival = prevSnapshot.players[key];
+        if (!prevRival) continue;
+
+        for (const memberName of config.party) {
+          const mKey = memberName.toLowerCase();
+          const currM = compactPlayers[mKey];
+          const prevM = prevSnapshot.players[mKey];
+          if (currM && prevM && prevRival.score < prevM.score && p.score > currM.score) {
+            overtakeAlerts.push(`🚨 **${p.name}** (#${p.raceRank}, Lvl ${p.totalLevel} - ${p.masterExp.toFixed(2)}%) superó a **${currM.name}**!`);
+          }
+        }
+      }
+
+      if (config.notifyOnLevelUp && levelUpMembers.length > 0) alerts.push(...levelUpMembers);
+      if (config.notifyOnStagnant && stagnantMembers.length > 0) alerts.push(...stagnantMembers);
+      if (config.notifyOnOvertake && overtakeAlerts.length > 0) alerts.push(...overtakeAlerts);
+
+      if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
+        await sendDiscordWebhook(config.discordWebhookUrl, {
+          username: 'MU Race Command Center',
+          embeds: [
+            {
+              title: `⚔️ Nuevo Corte Mu The Matrix — Carrera Lvl ${config.targetLevel} (${detectedWebUpdate || 'En Vivo'})`,
+              color: alerts.length > 0 ? 0xf59e0b : 0x10b981,
+              description: partyLines.join('\n') || 'Sin datos de la party.',
+              fields: alerts.length > 0 ? [
+                {
+                  name: '🔔 Alertas Tácticas de Party',
+                  value: alerts.slice(0, 10).join('\n')
+                }
+              ] : [],
+              footer: {
+                text: `Mu Race Command Center • Top 100 • Meta: Nivel ${config.targetLevel}`
+              },
+              timestamp: nowIso
+            }
+          ]
+        });
+      }
+    }
+
+    if (shouldAppendSnap) {
+      history.snapshots.push({
+        timestamp: nowIso,
+        webUpdateTime: detectedWebUpdate || nowIso,
+        players: compactPlayers
+      });
+    }
+  }
+
+  history.latestPlayers = trimmedPlayers;
+  history.lastFetchAt = nowIso;
+  history.lastFetchSource = fetchSource;
+  if (detectedWebUpdate) {
+    history.lastWebUpdate = detectedWebUpdate;
+  }
+
+  saveHistory(history);
+
+  // If REMOTE_SYNC_URL is configured (e.g. local PC pushing to Render), sync automatically!
+  if (REMOTE_SYNC_URL && !IS_RENDER && fetchSource !== 'remote-ingest') {
+    pushToRemoteRender(trimmedPlayers, detectedWebUpdate).catch(() => {});
+  }
+
+  const dashboardState = buildDashboardData();
+  broadcastSSE('update', {
+    webUpdateChanged,
+    stagnantNames,
+    alerts,
+    state: dashboardState
+  });
+
+  return {
+    status: 'ok',
+    source: fetchSource,
+    recordedSnapshot: shouldAppendSnap,
+    webUpdateTime: history.lastWebUpdate,
+    totalPlayers: trimmedPlayers.length,
+    alerts
+  };
+}
+
+async function pushToRemoteRender(players, webUpdateTime) {
+  if (!REMOTE_SYNC_URL) return;
+  const endpoint = `${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/ingest`;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Pin': ADMIN_PIN
+      },
+      body: JSON.stringify({
+        adminPin: ADMIN_PIN,
+        webUpdateTime,
+        players: players.slice(0, TOP_LIMIT)
+      })
+    });
+    if (res.ok) {
+      console.log(`☁️  Top 100 sincronizado automáticamente hacia Render (${REMOTE_SYNC_URL})`);
+    }
+  } catch (e) {
+    console.warn(`⚠️ No se pudo sincronizar con Render (${e.message})`);
+  }
+}
+
 let isScraping = false;
 let lastDiscordTestAt = 0;
 
@@ -238,27 +472,36 @@ async function scrapeAllRankings(forceFull = false) {
   isScraping = true;
 
   try {
-    const config = loadConfig();
     const history = loadHistory();
 
-    // SMART POLLING STEP 1: Probe a single class first ('elf') to check if the web timestamp changed
-    const probeCategory = 'elf';
-    const probeHtml = await fetchUrl(`https://webx.muthematrix.com/rankings/characters/class/${probeCategory}/`);
-    const probeParsed = parseClassHtml(probeHtml, probeCategory);
-    const partyMatching = parsePartyMatching(probeHtml);
+    // SMART POLLING STEP 1: Probe 'elf' first
+    let probeResult;
+    try {
+      probeResult = await fetchDirectOrRelay('https://webx.muthematrix.com/rankings/characters/class/elf/');
+    } catch (probeErr) {
+      isScraping = false;
+      console.warn('⚠️ Probe blocked by Cloudflare, preserving cached Top 100:', probeErr.message);
+      return {
+        status: 'cached_fallback',
+        recordedSnapshot: false,
+        webUpdateTime: history.lastWebUpdate,
+        totalPlayers: (history.latestPlayers || []).length,
+        message: 'Usando Top 100 en caché (IP de Render desafiada por Cloudflare; usa Sync Local o espera próximo ciclo).'
+      };
+    }
+
+    const probeParsed = parseClassHtml(probeResult.html, 'elf');
     const detectedWebUpdate = probeParsed.webUpdateTime;
+    const webUpdateChanged = Boolean(detectedWebUpdate && detectedWebUpdate !== history.lastWebUpdate);
+    const hasExistingData = Array.isArray(history.latestPlayers) && history.latestPlayers.length >= 10;
 
-    const webUpdateChanged = detectedWebUpdate && detectedWebUpdate !== history.lastWebUpdate;
-    const hasExistingData = Array.isArray(history.latestPlayers) && history.latestPlayers.length > 0;
-
-    // If web update timestamp hasn't changed and we weren't forced, skip the other 15 requests!
     if (!forceFull && !webUpdateChanged && hasExistingData) {
       history.lastFetchAt = new Date().toISOString();
-      history.partyMatching = partyMatching;
       saveHistory(history);
       isScraping = false;
       return {
         status: 'cached',
+        source: probeResult.source,
         recordedSnapshot: false,
         webUpdateTime: history.lastWebUpdate,
         totalPlayers: history.latestPlayers.length,
@@ -266,22 +509,21 @@ async function scrapeAllRankings(forceFull = false) {
       };
     }
 
-    // SMART POLLING STEP 2: Timestamp changed (or forced)! Fetch the remaining 15 classes in polite batches
+    // SMART POLLING STEP 2: Fetch remaining 15 classes
     const playerMap = new Map();
     for (const p of probeParsed.players) {
       playerMap.set(p.name.toLowerCase(), p);
     }
 
-    const remainingClasses = CLASSES.filter(c => c !== probeCategory);
+    const remainingClasses = CLASSES.filter(c => c !== 'elf');
     for (let i = 0; i < remainingClasses.length; i += 4) {
       const batch = remainingClasses.slice(i, i + 4);
       const results = await Promise.all(
         batch.map(async (cat) => {
           try {
-            const html = await fetchUrl(`https://webx.muthematrix.com/rankings/characters/class/${cat}/`);
-            return parseClassHtml(html, cat);
+            const r = await fetchDirectOrRelay(`https://webx.muthematrix.com/rankings/characters/class/${cat}/`);
+            return parseClassHtml(r.html, cat);
           } catch (err) {
-            console.error(`Error fetching class ${cat}:`, err.message);
             return { players: [], webUpdateTime: null };
           }
         })
@@ -295,174 +537,40 @@ async function scrapeAllRankings(forceFull = false) {
     }
 
     const allPlayers = Array.from(playerMap.values());
+
+    // ZERO-PLAYER GUARD: If fewer than 10 players came back, do NOT overwrite existing cache
+    if (allPlayers.length < 10 && hasExistingData) {
+      isScraping = false;
+      return {
+        status: 'partial_blocked',
+        recordedSnapshot: false,
+        webUpdateTime: history.lastWebUpdate,
+        totalPlayers: history.latestPlayers.length,
+        message: 'Escaneo parcial bloqueado por Cloudflare; Top 100 previo intacto.'
+      };
+    }
+
     allPlayers.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       if (b.gReset !== a.gReset) return b.gReset - a.gReset;
       return b.reset - a.reset;
     });
 
-    allPlayers.forEach((p, idx) => {
-      p.raceRank = idx + 1;
-    });
-
-    const nowIso = new Date().toISOString();
-    const isFirstSnapshot = history.snapshots.length === 0;
-    const prevSnapshot = history.snapshots.length > 0 ? history.snapshots[history.snapshots.length - 1] : null;
-
-    let trackedDataChanged = false;
-    if (prevSnapshot) {
-      for (const p of allPlayers) {
-        const prevP = prevSnapshot.players[p.name.toLowerCase()];
-        if (prevP && prevP.score !== p.score) {
-          trackedDataChanged = true;
-          break;
-        }
-      }
-    }
-
-    const shouldRecordSnapshot = isFirstSnapshot || webUpdateChanged || trackedDataChanged || forceFull;
-    const alerts = [];
-    const stagnantNames = [];
-
-    if (shouldRecordSnapshot && allPlayers.length > 0) {
-      const partySet = new Set(config.party.map(n => n.toLowerCase()));
-      const rivalSet = new Set(config.rivals.map(n => n.toLowerCase()));
-
-      const compactPlayers = {};
-      allPlayers.forEach((p, idx) => {
-        const key = p.name.toLowerCase();
-        if (idx < 100 || partySet.has(key) || rivalSet.has(key)) {
-          compactPlayers[key] = {
-            name: p.name,
-            totalLevel: p.totalLevel,
-            masterLevel: p.masterLevel,
-            masterExp: p.masterExp,
-            score: p.score,
-            raceRank: p.raceRank
-          };
-        }
-      });
-
-      // Only trigger automated Discord notifications when the web cut or scores actually changed
-      if (prevSnapshot && (webUpdateChanged || trackedDataChanged)) {
-        const partyLines = [];
-        const stagnantMembers = [];
-        const levelUpMembers = [];
-
-        for (const memberName of config.party) {
-          const key = memberName.toLowerCase();
-          const curr = compactPlayers[key];
-          const prev = prevSnapshot.players[key];
-          if (!curr) continue;
-
-          if (prev) {
-            const diffScore = Number((curr.score - prev.score).toFixed(4));
-            const diffExpPoints = Number((diffScore * 100).toFixed(2));
-            const rankDiff = prev.raceRank - curr.raceRank;
-
-            if (curr.totalLevel > prev.totalLevel) {
-              levelUpMembers.push(`🎉 **${curr.name}** subió a **Nivel ${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%)!`);
-            }
-
-            if (diffExpPoints <= 0.001 && curr.totalLevel < config.targetLevel) {
-              stagnantNames.push(curr.name);
-              stagnantMembers.push(`⚠️ **${curr.name}** ganó \`0.00%\` en este corte (Lvl ${curr.totalLevel} - ${curr.masterExp.toFixed(2)}%). ¡Verificar posible DC/muerte!`);
-            }
-
-            const sign = diffExpPoints > 0 ? `+${diffExpPoints.toFixed(2)}%` : `${diffExpPoints.toFixed(2)}%`;
-            const rankBadge = rankDiff > 0 ? `(🔼+${rankDiff})` : rankDiff < 0 ? `(🔽${rankDiff})` : `(=)`;
-            partyLines.push(`• **#${curr.raceRank} ${curr.name}**: Lvl **${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%) — \`${sign}\` ${rankBadge}`);
-          } else {
-            partyLines.push(`• **#${curr.raceRank} ${curr.name}**: Lvl **${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%)`);
-          }
-        }
-
-        const overtakeAlerts = [];
-        for (const p of allPlayers.slice(0, 30)) {
-          const key = p.name.toLowerCase();
-          if (partySet.has(key)) continue;
-          const prevRival = prevSnapshot.players[key];
-          if (!prevRival) continue;
-
-          for (const memberName of config.party) {
-            const mKey = memberName.toLowerCase();
-            const currM = compactPlayers[mKey];
-            const prevM = prevSnapshot.players[mKey];
-            if (currM && prevM && prevRival.score < prevM.score && p.score > currM.score) {
-              overtakeAlerts.push(`🚨 **${p.name}** (#${p.raceRank}, Lvl ${p.totalLevel} - ${p.masterExp.toFixed(2)}%) superó a **${currM.name}**!`);
-            }
-          }
-        }
-
-        if (config.notifyOnLevelUp && levelUpMembers.length > 0) alerts.push(...levelUpMembers);
-        if (config.notifyOnStagnant && stagnantMembers.length > 0) alerts.push(...stagnantMembers);
-        if (config.notifyOnOvertake && overtakeAlerts.length > 0) alerts.push(...overtakeAlerts);
-
-        if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
-          await sendDiscordWebhook(config.discordWebhookUrl, {
-            username: 'MU Race Command Center',
-            embeds: [
-              {
-                title: `⚔️ Nuevo Corte Mu The Matrix — Carrera Lvl ${config.targetLevel} (${detectedWebUpdate || 'En Vivo'})`,
-                color: alerts.length > 0 ? 0xf59e0b : 0x10b981,
-                description: partyLines.join('\n') || 'Sin datos de la party.',
-                fields: alerts.length > 0 ? [
-                  {
-                    name: '🔔 Alertas Tácticas de Party',
-                    value: alerts.slice(0, 10).join('\n')
-                  }
-                ] : [],
-                footer: {
-                  text: `Mu Race Command Center • Meta: Nivel ${config.targetLevel}`
-                },
-                timestamp: nowIso
-              }
-            ]
-          });
-        }
-      }
-
-      // Avoid recording duplicate snapshots if forceFull was clicked without webUpdateChanged
-      const shouldAppendSnap = isFirstSnapshot || webUpdateChanged || trackedDataChanged;
-      if (shouldAppendSnap) {
-        history.snapshots.push({
-          timestamp: nowIso,
-          webUpdateTime: detectedWebUpdate || nowIso,
-          players: compactPlayers
-        });
-      }
-    }
-
-    history.latestPlayers = allPlayers;
-    history.partyMatching = partyMatching;
-    history.lastFetchAt = nowIso;
-    if (detectedWebUpdate) {
-      history.lastWebUpdate = detectedWebUpdate;
-    }
-
-    saveHistory(history);
-
-    // Broadcast live update to all connected browsers via SSE
-    const dashboardState = buildDashboardData();
-    broadcastSSE('update', {
-      webUpdateChanged,
-      stagnantNames,
-      alerts,
-      state: dashboardState
-    });
-
+    // Keep only Top 100
+    const top100 = allPlayers.slice(0, TOP_LIMIT);
+    const outcome = await processNewTop100(top100, detectedWebUpdate, probeResult.source, forceFull);
     isScraping = false;
-    return {
-      status: 'ok',
-      recordedSnapshot: shouldRecordSnapshot,
-      webUpdateTime: detectedWebUpdate,
-      totalPlayers: allPlayers.length,
-      alerts
-    };
+    return outcome;
   } catch (err) {
     isScraping = false;
-    console.error('Scrape error:', err);
-    return { status: 'error', error: err.message };
+    console.error('Scrape error:', err.message);
+    const history = loadHistory();
+    return {
+      status: 'error',
+      error: err.message,
+      webUpdateTime: history.lastWebUpdate,
+      totalPlayers: (history.latestPlayers || []).length
+    };
   }
 }
 
@@ -485,16 +593,37 @@ function buildDashboardData() {
     ? Math.max(0.05, (new Date(latestSnap.timestamp) - new Date(prevSnap.timestamp)) / 3600000)
     : null;
 
-  const enrichedPlayers = (history.latestPlayers || []).map(p => {
+  // Fallback recovery: if latestPlayers was ever empty but latestSnap has players, recover from snapshot
+  let rawPlayers = Array.isArray(history.latestPlayers) ? history.latestPlayers.slice(0, TOP_LIMIT) : [];
+  if (rawPlayers.length === 0 && latestSnap && latestSnap.players) {
+    rawPlayers = Object.values(latestSnap.players).sort((a, b) => b.score - a.score).slice(0, TOP_LIMIT).map((sp, i) => ({
+      name: sp.name,
+      className: sp.className || 'Top Competitor',
+      category: sp.category || '-',
+      classRank: sp.classRank || (i + 1),
+      level: 400,
+      masterLevel: sp.masterLevel || (sp.totalLevel - 400),
+      totalLevel: sp.totalLevel,
+      masterExp: sp.masterExp,
+      score: sp.score,
+      raceRank: sp.raceRank || (i + 1),
+      reset: sp.reset || 0,
+      gReset: sp.gReset || 0,
+      profileUrl: `https://webx.muthematrix.com/rankings/characters/`
+    }));
+  }
+
+  const enrichedPlayers = rawPlayers.map((p, idx) => {
     const key = p.name.toLowerCase();
     const isParty = partySet.has(key);
     const isRival = rivalSet.has(key);
+    const raceRank = p.raceRank || (idx + 1);
 
     const prevData = prevSnap && prevSnap.players ? prevSnap.players[key] : null;
     const firstData = firstSnap && firstSnap.players ? firstSnap.players[key] : null;
 
     const lastDeltaExp = prevData ? Number(((p.score - prevData.score) * 100).toFixed(2)) : 0;
-    const lastDeltaRank = prevData ? (prevData.raceRank - p.raceRank) : 0;
+    const lastDeltaRank = prevData ? (prevData.raceRank - raceRank) : 0;
     const sessionDeltaExp = firstData ? Number(((p.score - firstData.score) * 100).toFixed(2)) : 0;
 
     let expPerHour = null;
@@ -504,7 +633,6 @@ function buildDashboardData() {
       expPerHour = Number((sessionDeltaExp / hoursSinceFirst).toFixed(2));
     }
 
-    // Next level EXP needed (100 - current masterExp)
     const expToNextLevel = Number(Math.max(0, 100 - p.masterExp).toFixed(2));
     let etaNextLevelHours = null;
     if (expPerHour && expPerHour > 0) {
@@ -522,10 +650,13 @@ function buildDashboardData() {
       etaTargetHours = Number((remainingExpPoints / expPerHour).toFixed(1));
     }
 
-    const isStagnant = snapshots.length >= 2 && lastDeltaExp <= 0.001 && p.totalLevel < config.targetLevel;
+    // Only mark stagnant if there have been at least 2 distinct webUpdateTime snapshots
+    const distinctWebUpdates = new Set(snapshots.map(s => s.webUpdateTime)).size;
+    const isStagnant = distinctWebUpdates >= 2 && lastDeltaExp <= 0.001 && p.totalLevel < config.targetLevel;
 
     return {
       ...p,
+      raceRank,
       isParty,
       isRival,
       lastDeltaExp,
@@ -545,7 +676,7 @@ function buildDashboardData() {
     const found = enrichedPlayers.find(p => p.name.toLowerCase() === name.toLowerCase());
     return found || {
       name,
-      className: 'Fuera del Top 50 de su Clase',
+      className: 'Fuera del Top 100',
       category: '-',
       raceRank: '-',
       classRank: '-',
@@ -560,7 +691,6 @@ function buildDashboardData() {
   }).sort((a, b) => b.score - a.score);
 
   const competitors = enrichedPlayers.filter(p => !p.isParty && (p.raceRank <= 25 || p.isRival)).map(rival => {
-    // Calculate overtake threat against the party member immediately above this rival
     const partyAbove = partyMembers.filter(pm => pm.score > rival.score).sort((a, b) => a.score - b.score)[0];
     let overtakeEtaHours = null;
     let targetPartyMember = partyAbove ? partyAbove.name : null;
@@ -583,10 +713,23 @@ function buildDashboardData() {
   const top5Competitors = competitors.slice(0, 5).map(p => p.name);
   const chartTargets = [...config.party, ...top5Competitors];
 
+  // Deduplicate snapshots by webUpdateTime for clean chart progression
+  const uniqueSnapshots = [];
+  const seenCuts = new Set();
+  for (const s of snapshots) {
+    const cutKey = s.webUpdateTime || s.timestamp;
+    if (!seenCuts.has(cutKey) || uniqueSnapshots.length === 0) {
+      seenCuts.add(cutKey);
+      uniqueSnapshots.push(s);
+    } else {
+      uniqueSnapshots[uniqueSnapshots.length - 1] = s;
+    }
+  }
+
   const chartSeries = chartTargets.map(targetName => {
     const key = targetName.toLowerCase();
     const isParty = partySet.has(key);
-    const points = snapshots.map(snap => {
+    const points = uniqueSnapshots.map(snap => {
       const sp = snap.players ? snap.players[key] : null;
       return {
         timestamp: snap.timestamp,
@@ -605,7 +748,6 @@ function buildDashboardData() {
     };
   });
 
-  // Never leak full Discord Webhook token to the public frontend
   return {
     config: {
       targetLevel: config.targetLevel,
@@ -621,13 +763,13 @@ function buildDashboardData() {
     meta: {
       lastFetchAt: history.lastFetchAt,
       lastWebUpdate: history.lastWebUpdate,
-      snapshotCount: snapshots.length,
-      totalTrackedPlayers: enrichedPlayers.length,
-      partyMatching: (history.partyMatching || []).slice(0, 12)
+      lastFetchSource: history.lastFetchSource || 'seed',
+      snapshotCount: uniqueSnapshots.length,
+      totalTrackedPlayers: enrichedPlayers.length
     },
     partyMembers,
     competitors,
-    leaderboard: enrichedPlayers.slice(0, 100),
+    leaderboard: enrichedPlayers.slice(0, TOP_LIMIT),
     chartSeries
   };
 }
@@ -644,7 +786,6 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
-  // Render Keep-Alive & Healthcheck endpoint
   if (urlObj.pathname === '/api/health' && req.method === 'GET') {
     const history = loadHistory();
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -653,11 +794,12 @@ const server = http.createServer(async (req, res) => {
       uptimeSeconds: Math.floor(process.uptime()),
       lastFetchAt: history.lastFetchAt,
       lastWebUpdate: history.lastWebUpdate,
+      lastFetchSource: history.lastFetchSource || 'seed',
+      trackedPlayers: (history.latestPlayers || []).length,
       snapshots: (history.snapshots || []).length
     }));
   }
 
-  // Server-Sent Events (SSE) real-time push stream
   if (urlObj.pathname === '/api/stream' && req.method === 'GET') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -680,6 +822,40 @@ const server = http.createServer(async (req, res) => {
     const result = await scrapeAllRankings(force);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify({ result, state: buildDashboardData() }));
+  }
+
+  // Cloud Ingest Endpoint: allows residential IP or browser worker to push verified Top 100 directly to Render
+  if (urlObj.pathname === '/api/ingest' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    req.on('end', async () => {
+      try {
+        const incoming = JSON.parse(body);
+        const pin = incoming.adminPin || req.headers['x-admin-pin'] || '';
+        if (ADMIN_PIN && String(pin) !== String(ADMIN_PIN)) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'Invalid PIN' }));
+        }
+        if (!Array.isArray(incoming.players) || incoming.players.length === 0) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'Empty players array rejected' }));
+        }
+
+        const outcome = await processNewTop100(
+          incoming.players,
+          incoming.webUpdateTime || null,
+          'remote-ingest',
+          true
+        );
+
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, outcome, state: buildDashboardData() }));
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
   }
 
   if (urlObj.pathname === '/api/config' && req.method === 'POST') {
@@ -770,7 +946,7 @@ const server = http.createServer(async (req, res) => {
                 }
               ],
               footer: {
-                text: 'Mu Race Command Center • Monitoreo Activo 24/7'
+                text: 'Mu Race Command Center • Top 100 Tracker'
               },
               timestamp: new Date().toISOString()
             }
@@ -814,16 +990,15 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, async () => {
   console.log(`====================================================`);
-  console.log(`🚀 MU RACE COMMAND CENTER v2.0 ACTIVO EN PUERTO: ${PORT}`);
+  console.log(`🚀 MU RACE COMMAND CENTER v2.5 (TOP 100) EN PUERTO: ${PORT}`);
   console.log(`====================================================`);
 
   const hist = loadHistory();
-  const needFullScrape = !hist.latestPlayers || hist.latestPlayers.length === 0;
-  console.log('⏳ Sincronizando rankings de Mu The Matrix...');
-  const res = await scrapeAllRankings(needFullScrape);
-  console.log(`✅ Estado inicial listo: ${res.totalPlayers || (hist.latestPlayers && hist.latestPlayers.length) || 0} PJs (Corte web: ${res.webUpdateTime || hist.lastWebUpdate || 'N/A'})`);
+  console.log(`📦 Top 100 inicial en caché: ${(hist.latestPlayers || []).length} PJs (Corte: ${hist.lastWebUpdate || 'N/A'})`);
 
-  // Smart Polling every 2 minutes (1 lightweight probe request; 16 requests only when timestamp changes)
+  const res = await scrapeAllRankings(false);
+  console.log(`✅ Sincronización: status=${res.status} | PJs=${res.totalPlayers} | Corte=${res.webUpdateTime || hist.lastWebUpdate}`);
+
   setInterval(async () => {
     await scrapeAllRankings(false);
   }, 2 * 60 * 1000);
