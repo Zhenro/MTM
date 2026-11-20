@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: mtm-race-tracker
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ADMIN_PIN
+        value: "1800"
+      - key: PARTY_MEMBERS
+        value: "aikoMe,AlcheFirex,LegnarDL,RuneLayz,Lockwood"
+      - key: RIVAL_MEMBERS
+        value: "YABUSA,Naranja02,SMILLERS,MAYLEN,MiaElf,Th4natos"
+      - key: TARGET_LEVEL
+        value: "1800"
+      - key: START_LEVEL
+        value: "1750"
+      - key: DISCORD_WEBHOOK_URL
+        sync: false

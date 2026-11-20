@@ -1,0 +1,9 @@
+{
+  "name": "mu-race-tracker",
+  "version": "1.0.0",
+  "description": "Mu The Matrix Level 1800 Race Tracker & Discord Alert Command Center",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

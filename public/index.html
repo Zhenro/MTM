@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MU The Matrix — Race Command Center v2.0 (Lvl 1800)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #090d16;
+      color: #e2e8f0;
+    }
+    .mono {
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .glass {
+      background: rgba(17, 24, 39, 0.85);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .party-glow {
+      box-shadow: 0 0 25px -5px rgba(16, 185, 129, 0.25);
+      border-color: rgba(16, 185, 129, 0.4);
+    }
+    .stagnant-glow {
+      box-shadow: 0 0 25px -5px rgba(245, 158, 11, 0.45);
+      border-color: rgba(245, 158, 11, 0.7);
+    }
+  </style>
+</head>
+<body class="min-h-screen pb-16">
+
+  <!-- Top Navbar -->
+  <header class="sticky top-0 z-30 glass border-b border-slate-800/80 px-6 py-4">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-indigo-600 flex items-center justify-center font-extrabold text-white shadow-lg">
+          MU
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-lg font-extrabold tracking-tight text-white">MU RACE COMMAND CENTER</h1>
+            <span class="px-2.5 py-0.5 text-xs font-bold rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+              META: LVL <span id="navTargetLvl">1800</span>
+            </span>
+            <span id="liveSseBadge" class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span> LIVE
+            </span>
+          </div>
+          <p class="text-xs text-slate-400">
+            Smart Polling (16 Razas • 800 PJs) • Último corte web: <span id="lastWebUpdate" class="mono text-amber-400 font-semibold">Cargando...</span>
+            • Snapshots: <span id="snapshotCount" class="mono text-slate-300">0</span>
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2.5">
+        <button id="btnAudioToggle" onclick="toggleAudioAlarm()" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition" title="Alarma sonora si alguien de la party gana 0% EXP">
+          <span id="audioIcon">🔇</span>
+          <span id="audioLabel">Alarma: OFF</span>
+        </button>
+
+        <button id="btnRefresh" onclick="triggerRefresh(true)" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 transition shadow-lg shadow-emerald-900/30">
+          <svg id="refreshIcon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+          <span>Forzar Escaneo</span>
+        </button>
+
+        <button onclick="sendDiscordSnapshot()" class="px-3.5 py-2 rounded-lg bg-indigo-600/90 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center gap-1.5 transition shadow-lg shadow-indigo-900/30">
+          <span>📣 Enviar Reporte a Discord</span>
+        </button>
+
+        <button onclick="toggleConfigModal()" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition" title="Configuración Protegida por PIN">
+          ⚙️
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-6 mt-6 space-y-8">
+
+    <!-- Status Banner / Alerts -->
+    <div id="statusToast" class="hidden rounded-xl p-4 bg-indigo-950/90 border border-indigo-500/40 text-indigo-200 text-sm flex items-center justify-between shadow-lg">
+      <span id="statusToastText"></span>
+      <button onclick="document.getElementById('statusToast').classList.add('hidden')" class="text-xs text-indigo-400 hover:text-white">✕</button>
+    </div>
+
+    <!-- SECTION 1: MY PARTY (5 CARDS) -->
+    <section>
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div>
+          <h2 class="text-xl font-bold text-white flex items-center gap-2">
+            🛡️ Mi Party — Control Táctico (5 Personajes)
+          </h2>
+          <p class="text-xs text-slate-400">
+            Ordenados por progreso real hacia Nivel 1800 (<code class="text-emerald-400">Nivel Normal + Nivel Master + % Master Exp</code>)
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <div id="discordStatusBadge" class="text-xs mono px-3 py-1.5 rounded-lg bg-indigo-950/70 border border-indigo-500/30 text-indigo-300">
+            Discord: Conectado
+          </div>
+          <div id="partySummaryBadge" class="text-xs mono px-3 py-1.5 rounded-lg bg-slate-800/90 border border-slate-700 text-slate-300">
+            Promedio Party: --
+          </div>
+        </div>
+      </div>
+
+      <div id="partyCardsGrid" class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
+        <!-- Populated by JS -->
+      </div>
+    </section>
+
+    <!-- SECTION 2: GAP ANALYSIS & RACE CHART -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- Left: Direct Competitors Radar -->
+      <div class="lg:col-span-6 glass rounded-2xl p-5 flex flex-col justify-between">
+        <div>
+          <div class="flex items-center justify-between mb-3">
+            <div>
+              <h3 class="text-base font-bold text-white flex items-center gap-2">
+                ⚔️ Radar de Amenazas &amp; Competidores Directos
+              </h3>
+              <p class="text-xs text-slate-400">Brecha exacta y cálculo de tiempo de alcance contra tus 5 PJs</p>
+            </div>
+            <span class="text-xs px-2 py-1 rounded bg-rose-500/15 text-rose-400 border border-rose-500/30 font-semibold">
+              Top Rivales
+            </span>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr class="border-b border-slate-800 text-slate-400 uppercase">
+                  <th class="py-2.5 px-2">Rank</th>
+                  <th class="py-2.5 px-2">Rival</th>
+                  <th class="py-2.5 px-2">Lvl Total</th>
+                  <th class="py-2.5 px-2">Master Exp</th>
+                  <th class="py-2.5 px-2">Δ Corte</th>
+                  <th class="py-2.5 px-2">Brecha / Amenaza</th>
+                </tr>
+              </thead>
+              <tbody id="rivalsTableBody" class="divide-y divide-slate-800/60">
+                <!-- Populated by JS -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Progression Chart -->
+      <div class="lg:col-span-6 glass rounded-2xl p-5 flex flex-col justify-between">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h3 class="text-base font-bold text-white">📈 Curva de Velocidad (Snapshots en el Tiempo)</h3>
+            <p class="text-xs text-slate-400">Evolución de Puntaje de Carrera (Nivel Total + % Exp) en cada actualización</p>
+          </div>
+        </div>
+        <div class="relative h-72 w-full">
+          <canvas id="raceChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: UNIFIED RACE LEADERBOARD (ALL 16 CLASSES) -->
+    <section class="glass rounded-2xl p-6">
+      <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
+        <div>
+          <h3 class="text-lg font-bold text-white">🏆 Ranking General de la Carrera (Unificado 16 Razas)</h3>
+          <p class="text-xs text-slate-400">
+            Ordena a los 800 jugadores activos de las 16 razas por <b>Nivel Total + % Master Exp</b> sin importar cuántos Grand Resets tengan.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3">
+          <input id="searchInput" oninput="renderLeaderboard()" type="text" placeholder="Buscar PJ o Clase..." class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500" />
+          <select id="filterMode" onchange="renderLeaderboard()" class="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none">
+            <option value="all">Todos (Top 100 Carrera)</option>
+            <option value="party_rivals">Solo Mi Party + Rivales Vigilados</option>
+            <option value="party">Solo Mi Party (5 PJs)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400 uppercase bg-slate-900/50">
+              <th class="py-3 px-3">Pos Carrera</th>
+              <th class="py-3 px-3">Personaje</th>
+              <th class="py-3 px-3">Clase</th>
+              <th class="py-3 px-3 text-center">Nivel (Norm + Master)</th>
+              <th class="py-3 px-3">Master Exp %</th>
+              <th class="py-3 px-3">Δ Último Corte</th>
+              <th class="py-3 px-3">Ritmo (Exp/h)</th>
+              <th class="py-3 px-3">ETA Próx. Lvl</th>
+              <th class="py-3 px-3">Falta p/ 1800</th>
+            </tr>
+          </thead>
+          <tbody id="leaderboardBody" class="divide-y divide-slate-800/60">
+            <!-- Populated by JS -->
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- CONFIGURATION MODAL -->
+  <div id="configModal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass rounded-2xl max-w-lg w-full p-6 border border-slate-700 space-y-5">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-lg font-bold text-white">⚙️ Configuración Táctica (Protegida por PIN)</h3>
+        <button onclick="toggleConfigModal()" class="text-slate-400 hover:text-white">✕</button>
+      </div>
+
+      <div class="space-y-4 text-xs">
+        <div>
+          <label class="block text-amber-300 font-semibold mb-1">🔑 PIN de Seguridad de la Party (Requerido para guardar)</label>
+          <input id="cfgPin" type="password" placeholder="PIN por defecto: 1800" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-amber-500/40 text-white mono" />
+        </div>
+
+        <div>
+          <label class="block text-slate-300 font-semibold mb-1">🛡️ Miembros de tu Party (separados por coma)</label>
+          <input id="cfgParty" type="text" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white mono" />
+        </div>
+
+        <div>
+          <label class="block text-slate-300 font-semibold mb-1">⚔️ Rivales Vigilados (separados por coma)</label>
+          <input id="cfgRivals" type="text" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white mono" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-300 font-semibold mb-1">Nivel Inicial Carrera</label>
+            <input id="cfgStartLevel" type="number" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white mono" />
+          </div>
+          <div>
+            <label class="block text-slate-300 font-semibold mb-1">Nivel Meta (Target)</label>
+            <input id="cfgTargetLevel" type="number" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white mono" />
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-indigo-300 font-semibold mb-1">🔔 Reemplazar URL de Webhook de Discord (Opcional)</label>
+          <input id="cfgWebhook" type="password" placeholder="Ya configurado en servidor (Dejar vacío para mantener actual)" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-indigo-500/40 text-white mono" />
+          <p class="text-[11px] text-slate-400 mt-1">
+            Por seguridad, la URL del Webhook nunca se expone públicamente en la web.
+          </p>
+        </div>
+
+        <div class="space-y-2 pt-1">
+          <label class="flex items-center gap-2 text-slate-300">
+            <input id="cfgNotifyUpdate" type="checkbox" class="rounded bg-slate-900 border-slate-700 text-emerald-500" />
+            <span>Enviar resumen automático a Discord cada vez que cambie el corte de la web</span>
+          </label>
+          <label class="flex items-center gap-2 text-slate-300">
+            <input id="cfgNotifyStagnant" type="checkbox" class="rounded bg-slate-900 border-slate-700 text-emerald-500" />
+            <span>Alertar si un miembro de la Party se estanca (0% EXP ganada en un corte)</span>
+          </label>
+          <label class="flex items-center gap-2 text-slate-300">
+            <input id="cfgNotifyOvertake" type="checkbox" class="rounded bg-slate-900 border-slate-700 text-emerald-500" />
+            <span>Alertar si un rival supera en EXP/Nivel a alguien de la Party</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+        <button onclick="toggleConfigModal()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold">
+          Cancelar
+        </button>
+        <button onclick="saveConfiguration()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
+          Guardar Cambios
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let appState = null;
+    let raceChartInstance = null;
+    let audioAlarmEnabled = false;
+    let audioCtx = null;
+
+    function toggleAudioAlarm() {
+      audioAlarmEnabled = !audioAlarmEnabled;
+      const icon = document.getElementById('audioIcon');
+      const label = document.getElementById('audioLabel');
+      const btn = document.getElementById('btnAudioToggle');
+
+      if (audioAlarmEnabled) {
+        if (!audioCtx) {
+          audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        playBeep(660, 0.12);
+        icon.textContent = '🔊';
+        label.textContent = 'Alarma: ON';
+        btn.classList.replace('bg-slate-800', 'bg-amber-600/30');
+        btn.classList.replace('border-slate-700', 'border-amber-500/50');
+        showToast('🔊 Alarma sonora activada: sonará si algún miembro de la party gana 0% EXP en un nuevo corte.');
+      } else {
+        icon.textContent = '🔇';
+        label.textContent = 'Alarma: OFF';
+        btn.classList.replace('bg-amber-600/30', 'bg-slate-800');
+        btn.classList.replace('border-amber-500/50', 'border-slate-700');
+      }
+    }
+
+    function playBeep(freq = 520, duration = 0.25) {
+      if (!audioAlarmEnabled) return;
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.18, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (e) {}
+    }
+
+    function showToast(msg) {
+      const box = document.getElementById('statusToast');
+      document.getElementById('statusToastText').textContent = msg;
+      box.classList.remove('hidden');
+      setTimeout(() => box.classList.add('hidden'), 7500);
+    }
+
+    async function fetchState() {
+      try {
+        const res = await fetch('/api/state');
+        appState = await res.json();
+        renderAll();
+      } catch (e) {
+        console.error('Error fetching state:', e);
+      }
+    }
+
+    function connectSSE() {
+      try {
+        const es = new EventSource('/api/stream');
+        es.addEventListener('update', (ev) => {
+          try {
+            const payload = JSON.parse(ev.data);
+            if (payload.state) {
+              appState = payload.state;
+              renderAll();
+            }
+            if (payload.webUpdateChanged) {
+              showToast(`⚡ ¡Nuevo corte detectado en Mu The Matrix (${appState.meta.lastWebUpdate})!`);
+            }
+            if (payload.stagnantNames && payload.stagnantNames.length > 0 && audioAlarmEnabled) {
+              playBeep(880, 0.3);
+              setTimeout(() => playBeep(660, 0.4), 350);
+              showToast(`⚠️ ALERTA PARTY: ${payload.stagnantNames.join(', ')} sin ganancia de EXP en este corte!`);
+            }
+          } catch (err) {}
+        });
+      } catch (e) {
+        console.warn('SSE fallback to polling');
+      }
+    }
+
+    async function triggerRefresh(force = true) {
+      const btn = document.getElementById('btnRefresh');
+      const icon = document.getElementById('refreshIcon');
+      btn.disabled = true;
+      icon.classList.add('animate-spin');
+      try {
+        const res = await fetch(`/api/refresh?force=${force}`, { method: 'POST' });
+        const data = await res.json();
+        appState = data.state;
+        renderAll();
+        showToast(`✅ Ranking sincronizado (${appState.meta.totalTrackedPlayers} PJs • Corte web: ${appState.meta.lastWebUpdate || 'Actual'})`);
+      } catch (e) {
+        showToast('❌ Error al actualizar el ranking');
+      } finally {
+        btn.disabled = false;
+        icon.classList.remove('animate-spin');
+      }
+    }
+
+    async function sendDiscordSnapshot() {
+      showToast('⏳ Enviando reporte táctico a Discord...');
+      try {
+        const res = await fetch('/api/discord-test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        const data = await res.json();
+        if (data.ok) {
+          showToast('✅ ¡Reporte enviado al canal de Discord de la Party con éxito!');
+        } else {
+          showToast(`⚠️ Discord: ${data.reason || 'Error al enviar'}`);
+        }
+      } catch (e) {
+        showToast('❌ Error de red al probar Webhook de Discord');
+      }
+    }
+
+    function toggleConfigModal() {
+      const modal = document.getElementById('configModal');
+      if (modal.classList.contains('hidden')) {
+        if (appState && appState.config) {
+          document.getElementById('cfgParty').value = (appState.config.party || []).join(', ');
+          document.getElementById('cfgRivals').value = (appState.config.rivals || []).join(', ');
+          document.getElementById('cfgStartLevel').value = appState.config.startLevel || 1750;
+          document.getElementById('cfgTargetLevel').value = appState.config.targetLevel || 1800;
+          document.getElementById('cfgWebhook').value = '';
+          document.getElementById('cfgNotifyUpdate').checked = !!appState.config.notifyOnUpdate;
+          document.getElementById('cfgNotifyStagnant').checked = !!appState.config.notifyOnStagnant;
+          document.getElementById('cfgNotifyOvertake').checked = !!appState.config.notifyOnOvertake;
+        }
+        modal.classList.remove('hidden');
+      } else {
+        modal.classList.add('hidden');
+      }
+    }
+
+    async function saveConfiguration() {
+      const adminPin = document.getElementById('cfgPin').value.trim();
+      const payload = {
+        adminPin,
+        party: document.getElementById('cfgParty').value.split(',').map(s => s.trim()).filter(Boolean),
+        rivals: document.getElementById('cfgRivals').value.split(',').map(s => s.trim()).filter(Boolean),
+        startLevel: Number(document.getElementById('cfgStartLevel').value) || 1750,
+        targetLevel: Number(document.getElementById('cfgTargetLevel').value) || 1800,
+        discordWebhookUrl: document.getElementById('cfgWebhook').value.trim(),
+        notifyOnUpdate: document.getElementById('cfgNotifyUpdate').checked,
+        notifyOnStagnant: document.getElementById('cfgNotifyStagnant').checked,
+        notifyOnOvertake: document.getElementById('cfgNotifyOvertake').checked
+      };
+
+      const res = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.ok) {
+        appState = data.state;
+        renderAll();
+        toggleConfigModal();
+        showToast('✅ Configuración actualizada correctamente');
+      } else {
+        showToast(`❌ ${data.error || 'No se pudo guardar'}`);
+      }
+    }
+
+    function renderAll() {
+      if (!appState) return;
+      document.getElementById('navTargetLvl').textContent = appState.config.targetLevel || 1800;
+      document.getElementById('lastWebUpdate').textContent = appState.meta.lastWebUpdate || 'Sincronizando...';
+      document.getElementById('snapshotCount').textContent = appState.meta.snapshotCount || 0;
+
+      const dBadge = document.getElementById('discordStatusBadge');
+      if (appState.config.hasDiscordWebhook) {
+        dBadge.textContent = '🔔 Webhook Discord: Activo';
+        dBadge.className = 'text-xs mono px-3 py-1.5 rounded-lg bg-emerald-950/70 border border-emerald-500/30 text-emerald-300';
+      } else {
+        dBadge.textContent = '⚠️ Webhook Discord: No configurado';
+        dBadge.className = 'text-xs mono px-3 py-1.5 rounded-lg bg-amber-950/70 border border-amber-500/30 text-amber-300';
+      }
+
+      renderPartyCards();
+      renderRivalsRadar();
+      renderLeaderboard();
+      renderChart();
+    }
+
+    function renderPartyCards() {
+      const container = document.getElementById('partyCardsGrid');
+      const members = appState.partyMembers || [];
+      const target = appState.config.targetLevel || 1800;
+
+      if (members.length > 0) {
+        const avgScore = members.reduce((acc, m) => acc + (m.score || 0), 0) / members.length;
+        const avgLvl = Math.floor(avgScore);
+        const avgExp = ((avgScore - avgLvl) * 100).toFixed(2);
+        document.getElementById('partySummaryBadge').textContent = `Promedio Party: Lvl ${avgLvl} (${avgExp}%)`;
+      }
+
+      container.innerHTML = members.map((m) => {
+        const expPct = m.masterExp !== undefined ? m.masterExp.toFixed(2) : '0.00';
+        const missingNext = (100 - (m.masterExp || 0)).toFixed(2);
+        const delta = m.lastDeltaExp || 0;
+        const deltaBadge = delta > 0
+          ? `<span class="text-emerald-400 font-bold">+${delta.toFixed(2)}%</span>`
+          : `<span class="text-slate-400">0.00%</span>`;
+
+        const rankBadge = m.raceRank === 1
+          ? `<span class="px-2 py-0.5 rounded-full text-xs font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40">🥇 #1 CARRERA</span>`
+          : `<span class="px-2 py-0.5 rounded-full text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">#${m.raceRank} Carrera</span>`;
+
+        const stagnantAlert = m.isStagnant
+          ? `<div class="mt-2 px-2 py-1 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-semibold flex items-center gap-1">
+               ⚠️ 0% EXP en último corte (¿AFK/DC?)
+             </div>`
+          : '';
+
+        const etaNextHtml = m.etaNextLevelHours
+          ? `~${m.etaNextLevelHours}h p/ ${m.totalLevel + 1}`
+          : `Falta ${missingNext}% p/ ${m.totalLevel + 1}`;
+
+        const glowClass = m.isStagnant ? 'stagnant-glow' : 'party-glow';
+
+        return `
+          <div class="glass ${glowClass} rounded-2xl p-4 flex flex-col justify-between transition hover:-translate-y-0.5">
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-2">
+                ${rankBadge}
+                <span class="text-[11px] text-slate-400 mono">Top #${m.classRank} ${m.category}</span>
+              </div>
+
+              <div class="flex items-baseline justify-between">
+                <a href="${m.profileUrl || '#'}" target="_blank" class="text-lg font-extrabold text-white hover:text-emerald-400 transition truncate">
+                  ${m.name}
+                </a>
+                <span class="text-xs text-emerald-400 font-semibold">${m.className}</span>
+              </div>
+
+              <!-- Big Level & Exp readout -->
+              <div class="mt-3 p-3 rounded-xl bg-slate-900/90 border border-slate-800">
+                <div class="flex items-baseline justify-between">
+                  <span class="text-xs text-slate-400">NIVEL TOTAL</span>
+                  <span class="text-2xl font-extrabold text-white mono">${m.totalLevel} <span class="text-xs font-normal text-slate-500">/ ${target}</span></span>
+                </div>
+                <div class="text-[11px] text-slate-400 mono mt-0.5 flex justify-between">
+                  <span>${m.level} + ${m.masterLevel}</span>
+                  <span class="text-indigo-300">${etaNextHtml}</span>
+                </div>
+
+                <!-- Current Level Master EXP Bar -->
+                <div class="mt-3">
+                  <div class="flex justify-between text-xs mb-1">
+                    <span class="text-slate-400">Master Exp</span>
+                    <span class="mono font-bold text-emerald-400">${expPct}%</span>
+                  </div>
+                  <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                    <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-400 rounded-full transition-all duration-500" style="width: ${Math.min(100, m.masterExp || 0)}%"></div>
+                  </div>
+                </div>
+              </div>
+
+              ${stagnantAlert}
+            </div>
+
+            <div class="mt-3 pt-3 border-t border-slate-800/80 grid grid-cols-2 gap-2 text-[11px]">
+              <div>
+                <span class="text-slate-500 block">Último Corte</span>
+                <span class="mono">${deltaBadge}</span>
+              </div>
+              <div class="text-right">
+                <span class="text-slate-500 block">Ritmo / Hora</span>
+                <span class="mono text-indigo-300 font-semibold">${m.expPerHour ? m.expPerHour + '%/h' : 'Calculando...'}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderRivalsRadar() {
+      const tbody = document.getElementById('rivalsTableBody');
+      const competitors = (appState.competitors || []).slice(0, 10);
+      const topPartyScore = appState.partyMembers && appState.partyMembers.length > 0
+        ? appState.partyMembers[0].score
+        : 1750;
+
+      tbody.innerHTML = competitors.map(r => {
+        const gapPoints = ((r.score - topPartyScore) * 100).toFixed(2);
+        let gapHtml = r.score >= topPartyScore
+          ? `<span class="text-rose-400 font-bold mono">+${gapPoints}% vs #1</span>`
+          : `<span class="text-emerald-400 mono">${gapPoints}% vs #1</span>`;
+
+        if (r.overtakeEtaHours && r.targetPartyMember) {
+          gapHtml += `<span class="block text-[10px] text-rose-400 font-semibold">⚠️ Alcance a ${r.targetPartyMember} en ~${r.overtakeEtaHours}h</span>`;
+        }
+
+        const deltaHtml = r.lastDeltaExp > 0
+          ? `<span class="text-amber-400 font-bold mono">+${r.lastDeltaExp.toFixed(2)}%</span>`
+          : `<span class="text-slate-500 mono">0.00%</span>`;
+
+        return `
+          <tr class="hover:bg-slate-800/40 transition">
+            <td class="py-2.5 px-2 font-bold mono text-slate-300">#${r.raceRank}</td>
+            <td class="py-2.5 px-2">
+              <div class="font-bold text-white flex items-center gap-1.5">
+                <a href="${r.profileUrl}" target="_blank" class="hover:text-indigo-400">${r.name}</a>
+                ${r.isRival ? '<span class="text-[10px] px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">Vigilado</span>' : ''}
+              </div>
+              <div class="text-[11px] text-slate-400">${r.className}</div>
+            </td>
+            <td class="py-2.5 px-2 mono font-bold text-white">${r.totalLevel}</td>
+            <td class="py-2.5 px-2">
+              <span class="mono font-semibold text-amber-300">${r.masterExp.toFixed(2)}%</span>
+            </td>
+            <td class="py-2.5 px-2">${deltaHtml}</td>
+            <td class="py-2.5 px-2">${gapHtml}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderLeaderboard() {
+      const tbody = document.getElementById('leaderboardBody');
+      const query = (document.getElementById('searchInput').value || '').toLowerCase().trim();
+      const mode = document.getElementById('filterMode').value;
+      const target = appState.config.targetLevel || 1800;
+
+      let list = appState.leaderboard || [];
+      if (mode === 'party_rivals') {
+        list = list.filter(p => p.isParty || p.isRival);
+      } else if (mode === 'party') {
+        list = list.filter(p => p.isParty);
+      }
+
+      if (query) {
+        list = list.filter(p =>
+          p.name.toLowerCase().includes(query) ||
+          p.className.toLowerCase().includes(query) ||
+          p.category.toLowerCase().includes(query)
+        );
+      }
+
+      tbody.innerHTML = list.map(p => {
+        const rowBg = p.isParty
+          ? 'bg-emerald-950/30 hover:bg-emerald-900/40 border-l-4 border-l-emerald-500'
+          : p.isRival
+            ? 'bg-rose-950/20 hover:bg-rose-900/30 border-l-4 border-l-rose-500'
+            : 'hover:bg-slate-800/40';
+
+        const badge = p.isParty
+          ? `<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">MI PARTY</span>`
+          : p.isRival
+            ? `<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">RIVAL</span>`
+            : '';
+
+        const deltaHtml = p.lastDeltaExp > 0
+          ? `<span class="text-emerald-400 font-bold mono">+${p.lastDeltaExp.toFixed(2)}%</span>`
+          : `<span class="text-slate-500 mono">0.00%</span>`;
+
+        const speedHtml = p.expPerHour
+          ? `<span class="mono text-indigo-300 font-semibold">${p.expPerHour}% /h</span>`
+          : `<span class="text-slate-500">Esperando corte</span>`;
+
+        const etaNext = p.etaNextLevelHours
+          ? `<span class="mono text-emerald-300">~${p.etaNextLevelHours}h</span>`
+          : `<span class="mono text-slate-400">Falta ${(100 - p.masterExp).toFixed(2)}%</span>`;
+
+        const missingLvls = Math.max(0, target - p.score).toFixed(2);
+
+        return `
+          <tr class="${rowBg} transition">
+            <td class="py-3 px-3 font-extrabold mono text-white">
+              #${p.raceRank}
+              <span class="text-[10px] text-slate-500 block font-normal">(#${p.classRank} ${p.category})</span>
+            </td>
+            <td class="py-3 px-3 font-bold text-white">
+              <a href="${p.profileUrl}" target="_blank" class="hover:underline">${p.name}</a>
+              ${badge}
+            </td>
+            <td class="py-3 px-3 text-slate-300">${p.className}</td>
+            <td class="py-3 px-3 text-center">
+              <span class="mono font-extrabold text-sm text-white">${p.totalLevel}</span>
+              <span class="text-[11px] text-slate-400 block mono">(${p.level} + ${p.masterLevel})</span>
+            </td>
+            <td class="py-3 px-3">
+              <div class="flex items-center gap-2">
+                <div class="w-20 h-2 bg-slate-800 rounded-full overflow-hidden">
+                  <div class="h-full ${p.isParty ? 'bg-emerald-500' : 'bg-indigo-500'}" style="width: ${Math.min(100, p.masterExp)}%"></div>
+                </div>
+                <span class="mono font-bold text-white">${p.masterExp.toFixed(2)}%</span>
+              </div>
+            </td>
+            <td class="py-3 px-3">${deltaHtml}</td>
+            <td class="py-3 px-3">${speedHtml}</td>
+            <td class="py-3 px-3">${etaNext}</td>
+            <td class="py-3 px-3 mono text-slate-300">${missingLvls} lvls</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderChart() {
+      const ctx = document.getElementById('raceChart').getContext('2d');
+      const series = appState.chartSeries || [];
+
+      if (raceChartInstance) {
+        raceChartInstance.destroy();
+      }
+
+      const basePoints = series.find(s => s.points && s.points.length > 0)?.points || [];
+      const labels = basePoints.map(pt => {
+        const d = new Date(pt.timestamp);
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      });
+
+      const partyColors = ['#10b981', '#34d399', '#06b6d4', '#3b82f6', '#a855f7'];
+      const rivalColors = ['#f43f5e', '#fb923c', '#eab308', '#94a3b8', '#64748b'];
+
+      let pIdx = 0;
+      let rIdx = 0;
+
+      const datasets = series.filter(s => s.points.length > 0).map(s => {
+        const color = s.isParty ? partyColors[pIdx++ % partyColors.length] : rivalColors[rIdx++ % rivalColors.length];
+        return {
+          label: s.isParty ? `🛡️ ${s.name}` : `⚔️ ${s.name}`,
+          data: s.points.map(pt => pt.score),
+          borderColor: color,
+          backgroundColor: color,
+          borderWidth: s.isParty ? 3 : 1.5,
+          borderDash: s.isParty ? [] : [4, 4],
+          pointRadius: s.isParty ? 4 : 2,
+          tension: 0.25
+        };
+      });
+
+      raceChartInstance = new Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: {
+              position: 'bottom',
+              labels: { color: '#cbd5e1', font: { size: 11 } }
+            },
+            tooltip: {
+              callbacks: {
+                label: function(context) {
+                  const val = context.parsed.y;
+                  const lvl = Math.floor(val);
+                  const exp = ((val - lvl) * 100).toFixed(2);
+                  return `${context.dataset.label}: Lvl ${lvl} (${exp}%)`;
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              ticks: { color: '#64748b', font: { size: 10 } },
+              grid: { color: 'rgba(255,255,255,0.04)' }
+            },
+            y: {
+              ticks: {
+                color: '#94a3b8',
+                font: { size: 11 },
+                callback: function(value) {
+                  const lvl = Math.floor(value);
+                  const exp = ((value - lvl) * 100).toFixed(0);
+                  return `${lvl} (${exp}%)`;
+                }
+              },
+              grid: { color: 'rgba(255,255,255,0.06)' }
+            }
+          }
+        }
+      });
+    }
+
+    fetchState();
+    connectSSE();
+    setInterval(fetchState, 60000);
+  </script>
+</body>
+</html>
