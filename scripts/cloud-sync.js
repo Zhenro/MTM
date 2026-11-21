@@ -210,25 +210,24 @@ async function run() {
 
     let intelSummary = '';
     if (dash.partyIntel && dash.partyIntel.myPartyBaseDelta > 0 && dash.partyIntel.rivalPartyBaseDelta > 0) {
-      const adv = dash.partyIntel.lureoAdvantagePct;
-      const sign = adv >= 0 ? `+${adv}%` : `${adv}%`;
-      intelSummary = `\n⚡ **Base Lureo Party:** \`+${dash.partyIntel.myPartyBaseDelta}%/corte\` vs **Base Rival:** \`+${dash.partyIntel.rivalPartyBaseDelta}%/corte\` (**\`${sign}\` efectividad de Lureo**)`;
+      intelSummary = `\n**Base + Lureo Party (+${dash.partyIntel.myPartyBaseDelta.toFixed(2)}%)**\n**Base + Lureo Rival (+${dash.partyIntel.rivalPartyBaseDelta.toFixed(2)}%)**`;
     }
 
     const top20 = (dash.leaderboard || []).slice(0, 20);
     const tableRows = top20.map(p => {
       const tag = p.isParty ? '🛡️' : (p.isRival ? '⚔️' : '  ');
       const rk = `#${p.raceRank}`.padEnd(3, ' ');
-      const nm = (p.name || '').slice(0, 12).padEnd(12, ' ');
+      const nm = (p.name || '').slice(0, 11).padEnd(11, ' ');
       const lv = String(p.totalLevel);
       const ex = `${(p.masterExp || 0).toFixed(2)}%`.padStart(6, ' ');
       const dl = p.lastDeltaExp > 0 ? `+${p.lastDeltaExp.toFixed(2)}%` : ' 0.00%';
-      return `${tag}${rk} ${nm} | ${lv} | ${ex} | ${dl}`;
+      const bolCol = p.activeBol ? `💠${p.activeBol.tier}` : '  -  ';
+      return `${tag}${rk} ${nm} | ${lv} | ${ex} | ${dl} | ${bolCol}`;
     });
 
     const top20Block = '```text\n' +
-      '   POS PERSONAJE    | LVL  |  EXP % | CORTE\n' +
-      '---------------------------------------------\n' +
+      '   POS PERSONAJE   | LVL  |  EXP % | CORTE  | BOL\n' +
+      '---------------------------------------------------\n' +
       tableRows.join('\n') +
       '\n```';
 
@@ -250,6 +249,9 @@ async function run() {
         embeds: [{
           title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel 1800`,
           color: alerts.length > 0 ? 0xf59e0b : 0x10b981,
+          thumbnail: {
+            url: 'https://mtm-g18b.onrender.com/bol.png'
+          },
           description: `Corte Oficial Web: **\`${officialCut}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**${intelSummary}`,
           fields,
           footer: { text: 'Mu Race Command Center • Auto-Sync Activo' },

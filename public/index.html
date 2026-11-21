@@ -202,6 +202,7 @@
               <th class="py-3 px-3 text-center">Nivel (Norm + Master)</th>
               <th class="py-3 px-3">Master Exp %</th>
               <th class="py-3 px-3">Δ Último Corte</th>
+              <th class="py-3 px-3 text-center">BOL</th>
               <th class="py-3 px-3">Ritmo (Exp/h)</th>
               <th class="py-3 px-3">Próx. Nivel</th>
               <th class="py-3 px-3">Falta p/ 1800</th>
@@ -525,7 +526,10 @@
         rose: 'bg-rose-500/25 text-rose-300 border-rose-500/50 animate-pulse'
       };
       const cls = colorMap[activeBol.color] || colorMap.indigo;
-      return `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${cls}" title="Ganando +${activeBol.boostPct}% más EXP que la línea base de su party">${activeBol.label}</span>`;
+      return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold border ${cls}" title="Ganando +${activeBol.boostPct}% más EXP que la línea base de su party">
+        <img src="/bol.png" alt="BOL" class="w-3.5 h-3.5 object-contain rounded-sm" />
+        <span>BOL ${activeBol.tier} (+${activeBol.boostPct}%)</span>
+      </span>`;
     }
 
     function renderLureoBolBanner() {
@@ -566,12 +570,12 @@
 
           <div class="flex flex-wrap items-center gap-3 text-xs mono">
             <div class="px-3 py-2 rounded-xl bg-slate-900/90 border border-emerald-500/30">
-              <span class="text-slate-400 block text-[10px] uppercase">Base Lureo Tu Party</span>
-              <span class="text-emerald-400 font-extrabold text-sm">+${intel.myPartyBaseDelta.toFixed(2)}% / corte</span>
+              <span class="text-slate-400 block text-[10px] uppercase">Base + Lureo Party</span>
+              <span class="text-emerald-400 font-extrabold text-sm">(+${intel.myPartyBaseDelta.toFixed(2)}%)</span>
             </div>
             <div class="px-3 py-2 rounded-xl bg-slate-900/90 border border-rose-500/30">
-              <span class="text-slate-400 block text-[10px] uppercase">Base Lureo Party Rival</span>
-              <span class="text-rose-400 font-extrabold text-sm">+${intel.rivalPartyBaseDelta.toFixed(2)}% / corte</span>
+              <span class="text-slate-400 block text-[10px] uppercase">Base + Lureo Rival</span>
+              <span class="text-rose-400 font-extrabold text-sm">(+${intel.rivalPartyBaseDelta.toFixed(2)}%)</span>
             </div>
           </div>
         </div>
@@ -777,11 +781,12 @@
             : '';
 
         const deltaHtml = p.lastDeltaExp > 0
-          ? `<div class="flex items-center gap-1.5">
-               <span class="text-emerald-400 font-bold mono">+${p.lastDeltaExp.toFixed(2)}%</span>
-               ${renderBolBadge(p.activeBol)}
-             </div>`
+          ? `<span class="text-emerald-400 font-bold mono">+${p.lastDeltaExp.toFixed(2)}%</span>`
           : `<span class="text-slate-500 mono">0.00%</span>`;
+
+        const bolColHtml = p.activeBol
+          ? renderBolBadge(p.activeBol)
+          : `<span class="text-slate-600 mono">-</span>`;
 
         const speedHtml = p.expPerHour
           ? `<span class="mono text-indigo-300 font-semibold">${p.expPerHour}% /h</span>`
@@ -817,6 +822,7 @@
               </div>
             </td>
             <td class="py-3 px-3">${deltaHtml}</td>
+            <td class="py-3 px-3 text-center">${bolColHtml}</td>
             <td class="py-3 px-3">${speedHtml}</td>
             <td class="py-3 px-3">${etaNext}</td>
             <td class="py-3 px-3 mono text-slate-300">${missingLvls} lvls</td>
