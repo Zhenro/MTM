@@ -278,7 +278,7 @@ async function sendDiscordWebhook(webhookUrl, payload) {
       req.write(body);
       req.end();
     } catch (err) {
-      resolve({ ok: false, reason: err.message }));
+      resolve({ ok: false, reason: err.message });
     }
   });
 }
