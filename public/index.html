@@ -380,12 +380,16 @@
         es.addEventListener('discord_relay', async (ev) => {
           try {
             const data = JSON.parse(ev.data);
-            if (data.url && data.payload) {
-              await fetch(data.url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(data.payload)
-              });
+            const payloads = data.payloads || (data.payload ? [data.payload] : []);
+            if (data.url && payloads.length > 0) {
+              for (const pl of payloads) {
+                await fetch(data.url, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(pl)
+                });
+                await new Promise(r => setTimeout(r, 450));
+              }
             }
           } catch (err) {}
         });
@@ -508,14 +512,20 @@
           return;
         }
         // Automatic browser relay fallback when Render's shared outbound IP hits Cloudflare 1015
-        if (data.cloudflare1015 && data.fallbackUrl && data.fallbackPayload) {
-          const directRes = await fetch(data.fallbackUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(data.fallbackPayload)
-          });
-          if (directRes.ok || directRes.status === 204) {
-            showToast('✅ ¡Reporte enviado a Discord con éxito (vía Direct Browser Relay)!');
+        const payloads = data.fallbackPayloads || (data.fallbackPayload ? [data.fallbackPayload] : []);
+        if (data.cloudflare1015 && data.fallbackUrl && payloads.length > 0) {
+          let allOk = true;
+          for (const pl of payloads) {
+            const directRes = await fetch(data.fallbackUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(pl)
+            });
+            if (!directRes.ok && directRes.status !== 204) allOk = false;
+            await new Promise(r => setTimeout(r, 450));
+          }
+          if (allOk) {
+            showToast('✅ ¡Reporte Táctico + 16 Razas enviado a Discord con éxito!');
             return;
           }
         }

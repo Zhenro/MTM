@@ -322,6 +322,78 @@ async function sendDiscordWebhook(webhookUrl, payload) {
 
 let lastNotifiedCut = null;
 
+const CLASS_DISCORD_META = [
+  { id: 'alchemist', title: '🧪 Alchemists' },
+  { id: 'elf', title: '🏹 Elfs' },
+  { id: 'gladiator', title: '⚔️ Gladiators' },
+  { id: 'lord', title: '👑 Lords' },
+  { id: 'rune', title: '🔮 Rune Wizards' },
+  { id: 'crusader', title: '🛡️ Crusaders' },
+  { id: 'knight', title: '🗡️ Knights' },
+  { id: 'summoner', title: '🌀 Summoners' },
+  { id: 'lancer', title: '🔱 Lancers' },
+  { id: 'fighter', title: '🥊 Fighters' },
+  { id: 'crusher', title: '🔫 Gun Crushers' },
+  { id: 'illusion', title: '🥷 Illusion Knights' },
+  { id: 'lwizard', title: '✨ Light Wizards' },
+  { id: 'wizard', title: '⚡ Wizards' },
+  { id: 'lemuria', title: '🔮 Lemuria Mages' },
+  { id: 'slayer', title: '🗡️ Slayers' }
+];
+
+function buildClassRankingsEmbeds(dash) {
+  const classTop10 = dash.classTop10 || {};
+  const allFields = [];
+
+  for (const cm of CLASS_DISCORD_META) {
+    const list = (classTop10[cm.id] || []).slice(0, 10);
+    if (list.length === 0) continue;
+
+    const rows = list.map((p, idx) => {
+      const pos = p.classRank || (idx + 1);
+      const tag = p.isParty ? '🛡️' : (p.isRival ? '⚔️' : '  ');
+      const rk = `#${pos}`.padEnd(3, ' ');
+      const nm = (p.name || '').slice(0, 10).padEnd(10, ' ');
+      const lv = String(p.totalLevel);
+      const ex = `${(p.masterExp || 0).toFixed(2)}%`.padStart(6, ' ');
+      const dl = p.lastDeltaExp > 0 ? `+${p.lastDeltaExp.toFixed(2)}%` : ' 0.00%';
+      const bolCol = p.activeBol ? `💠${p.activeBol.tier}` : ' -  ';
+      return `${tag}${rk} ${nm}|${lv}|${ex}|${dl}|${bolCol}`;
+    });
+
+    const block = '```text\n' +
+      '   #  PERSONAJE |LVL | EXP% |CORTE |BOL\n' +
+      '----------------------------------------\n' +
+      rows.join('\n') +
+      '\n```';
+
+    allFields.push({
+      name: `${cm.title} (Top ${list.length})`,
+      value: block
+    });
+  }
+
+  // Split 16 class fields into chunks of 8 fields per embed so each embed stays under Discord's 6000-char limit
+  const embeds = [];
+  for (let i = 0; i < allFields.length; i += 8) {
+    const chunk = allFields.slice(i, i + 8);
+    const partNum = Math.floor(i / 8) + 1;
+    const totalParts = Math.ceil(allFields.length / 8);
+    embeds.push({
+      title: `⚔️ Ranking por Raza — Top 10 de cada Clase (Parte ${partNum}/${totalParts})`,
+      color: 0x6366f1,
+      description: `Corte Oficial Web: **\`${dash.meta.lastWebUpdate || 'En Vivo'}\`** • (🛡️=Mi Party | ⚔️=Rival)`,
+      fields: chunk,
+      footer: {
+        text: `Mu Race Command Center • Desglose 16 Razas (${partNum}/${totalParts})`
+      },
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  return embeds;
+}
+
 function buildTacticalDiscordPayload(dash, config, alerts = []) {
   const avgScore = dash.partyMembers.reduce((acc, m) => acc + (m.score || 0), 0) / Math.max(1, dash.partyMembers.length);
   const avgLvl = Math.floor(avgScore);
@@ -406,6 +478,27 @@ function buildTacticalDiscordPayload(dash, config, alerts = []) {
         timestamp: new Date().toISOString()
       }
     ]
+  };
+}
+
+async function sendFullTacticalDiscordReport(webhookUrl, dash, config, alerts = []) {
+  const mainPayload = buildTacticalDiscordPayload(dash, config, alerts);
+  const classEmbeds = buildClassRankingsEmbeds(dash);
+  const classPayloads = classEmbeds.map(emb => ({
+    username: 'MU Race Command Center',
+    embeds: [emb]
+  }));
+
+  const res1 = await sendDiscordWebhook(webhookUrl, mainPayload);
+  if (res1.ok) {
+    for (const cp of classPayloads) {
+      await new Promise(r => setTimeout(r, 450));
+      await sendDiscordWebhook(webhookUrl, cp);
+    }
+  }
+  return {
+    ...res1,
+    fallbackPayloads: res1.cloudflare1015 ? [mainPayload, ...classPayloads] : undefined
   };
 }
 
@@ -562,21 +655,19 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
 
   const dashboardState = buildDashboardData();
 
-  // Send ONLY the full Tactical Report (with Top 20) once per new web cut
+  // Send ONLY the full Tactical Report (with Top 20 + 16 Class Top 10 embeds) once per new web cut
   const cutId = detectedWebUpdate || nowIso;
   if (!isFirstSnapshot && (webUpdateChanged || trackedDataChanged) && lastNotifiedCut !== cutId && history.lastDiscordNotifiedCut !== cutId) {
     lastNotifiedCut = cutId;
     if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
-      const autoDiscordPayload = buildTacticalDiscordPayload(dashboardState, config, alerts);
-      // If Render already succeeded sending to Discord directly during /api/ingest, let the caller know
-      const dRes = await sendDiscordWebhook(config.discordWebhookUrl, autoDiscordPayload);
+      const dRes = await sendFullTacticalDiscordReport(config.discordWebhookUrl, dashboardState, config, alerts);
       history.lastDiscordNotifiedCut = cutId;
       history.lastDiscordDirectOk = Boolean(dRes.ok);
       saveHistory(history);
       if (dRes.cloudflare1015) {
         broadcastSSE('discord_relay', {
           url: config.discordWebhookUrl,
-          payload: autoDiscordPayload
+          payloads: dRes.fallbackPayloads
         });
       }
     }
@@ -1342,8 +1433,7 @@ const server = http.createServer(async (req, res) => {
         const dash = buildDashboardData();
 
         lastDiscordTestAt = now;
-        const payload = buildTacticalDiscordPayload(dash, config, []);
-        const result = await sendDiscordWebhook(webhookUrl, payload);
+        const result = await sendFullTacticalDiscordReport(webhookUrl, dash, config, []);
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(result));
