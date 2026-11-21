@@ -54,7 +54,7 @@ const DEFAULT_CONFIG = {
   party: FIXED_PARTY,
   rivals: process.env.RIVAL_MEMBERS
     ? process.env.RIVAL_MEMBERS.split(',').map(s => s.trim()).filter(Boolean)
-    : ['YABUSA', 'Naranja02', 'SMILLERS', 'MAYLEN', 'MiaElf', 'Th4natos'],
+    : ['YABUSA', 'Naranja02', 'MAYLEN', 'Antimather', 'SMILLERS'],
   discordWebhookUrl: HARDCODED_WEBHOOK,
   notifyOnUpdate: true,
   notifyOnStagnant: true,
@@ -325,13 +325,23 @@ function buildTacticalDiscordPayload(dash, config, alerts = []) {
   const partyLines = dash.partyMembers.map(p => {
     const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : `(\`0.00%\`)`;
     const missing = (100 - (p.masterExp || 0)).toFixed(2);
-    return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta} *(Falta \`${missing}%\` p/ ${p.totalLevel + 1})*`;
+    const bolTag = p.activeBol ? ` **[${p.activeBol.label}]**` : '';
+    return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta}${bolTag} *(Falta \`${missing}%\`)*`;
   });
 
   const topRivals = dash.competitors.slice(0, 5).map(p => {
     const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : '';
-    return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}`;
+    const bolTag = p.activeBol ? ` **[${p.activeBol.label}]**` : '';
+    const histTag = p.bolsUsedCount > 0 ? ` *(Bols usados: ${p.bolsUsedCount})*` : '';
+    return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}${bolTag}${histTag}`;
   });
+
+  let intelSummary = '';
+  if (dash.partyIntel && dash.partyIntel.myPartyBaseDelta > 0 && dash.partyIntel.rivalPartyBaseDelta > 0) {
+    const adv = dash.partyIntel.lureoAdvantagePct;
+    const sign = adv >= 0 ? `+${adv}%` : `${adv}%`;
+    intelSummary = `\n⚡ **Base Lureo Party:** \`+${dash.partyIntel.myPartyBaseDelta}%/corte\` vs **Base Rival:** \`+${dash.partyIntel.rivalPartyBaseDelta}%/corte\` (**\`${sign}\` efectividad de Lureo**)`;
+  }
 
   // Top 20 Unified Table inside a compact monospace block
   const top20 = (dash.leaderboard || []).slice(0, 20);
@@ -379,7 +389,7 @@ function buildTacticalDiscordPayload(dash, config, alerts = []) {
       {
         title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel ${config.targetLevel}`,
         color: alerts && alerts.length > 0 ? 0xf59e0b : 0x10b981,
-        description: `Corte Oficial Web: **\`${dash.meta.lastWebUpdate || 'En Vivo'}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**`,
+        description: `Corte Oficial Web: **\`${dash.meta.lastWebUpdate || 'En Vivo'}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**${intelSummary}`,
         fields,
         footer: {
           text: 'Mu Race Command Center • Top 100 Tracker'
@@ -741,6 +751,49 @@ async function scrapeAllRankings(forceFull = false) {
   }
 }
 
+function classifyBolFromRatio(ratio, deltaExp) {
+  if (!deltaExp || deltaExp <= 0.05 || !ratio || ratio < 1.11) {
+    return null;
+  }
+  const boostPct = Math.round((ratio - 1) * 100);
+  if (ratio >= 1.65) {
+    return {
+      tier: '200%',
+      label: `⚡ BOL 200% (+${boostPct}%)`,
+      shortLabel: `BOL 200% (+${boostPct}%)`,
+      color: 'rose',
+      boostPct,
+      ratio: Number(ratio.toFixed(2))
+    };
+  }
+  if (ratio >= 1.35) {
+    return {
+      tier: '100%',
+      label: `🔥 BOL 100% (+${boostPct}%)`,
+      shortLabel: `BOL 100% (+${boostPct}%)`,
+      color: 'amber',
+      boostPct,
+      ratio: Number(ratio.toFixed(2))
+    };
+  }
+  return {
+    tier: '50%',
+    label: `🧪 BOL 50% (+${boostPct}%)`,
+    shortLabel: `BOL 50% (+${boostPct}%)`,
+    color: 'indigo',
+    boostPct,
+    ratio: Number(ratio.toFixed(2))
+  };
+}
+
+function computeGroupBaselineDelta(deltas) {
+  const positive = deltas.filter(d => typeof d === 'number' && d > 0.05).sort((a, b) => a - b);
+  if (positive.length === 0) return null;
+  if (positive.length === 1) return positive[0];
+  // Average of the lowest 2 active members represents the unboosted Party Base (Lureo base)
+  return Number(((positive[0] + positive[1]) / 2).toFixed(2));
+}
+
 function buildDashboardData() {
   const config = loadConfig();
   const history = loadHistory();
@@ -844,6 +897,83 @@ function buildDashboardData() {
     };
   });
 
+  // Deduplicate snapshots by webUpdateTime for clean chart progression & Bol history audit
+  const uniqueSnapshots = [];
+  const seenCuts = new Set();
+  for (const s of snapshots) {
+    const cutKey = s.webUpdateTime || s.timestamp;
+    if (!seenCuts.has(cutKey) || uniqueSnapshots.length === 0) {
+      seenCuts.add(cutKey);
+      uniqueSnapshots.push(s);
+    } else {
+      uniqueSnapshots[uniqueSnapshots.length - 1] = s;
+    }
+  }
+
+  // --- PARTY VS RIVAL PARTY: LUREO & BOL INTELLIGENCE ENGINE ---
+  const partyKeys = config.party.map(n => n.toLowerCase());
+  const rivalKeys = config.rivals.map(n => n.toLowerCase());
+
+  // 1. Current cut baselines (Lureo base speed without Bol)
+  const myPartyDeltas = enrichedPlayers.filter(p => p.isParty).map(p => p.lastDeltaExp);
+  const rivalPartyDeltas = enrichedPlayers.filter(p => p.isRival).map(p => p.lastDeltaExp);
+
+  const myPartyBaseDelta = computeGroupBaselineDelta(myPartyDeltas) || 0;
+  const rivalPartyBaseDelta = computeGroupBaselineDelta(rivalPartyDeltas) || 0;
+
+  let lureoAdvantagePct = null;
+  if (myPartyBaseDelta > 0 && rivalPartyBaseDelta > 0) {
+    lureoAdvantagePct = Number((((myPartyBaseDelta - rivalPartyBaseDelta) / rivalPartyBaseDelta) * 100).toFixed(1));
+  }
+
+  // 2. Historical Bol Counter across all recorded cuts
+  const bolHistoryCount = {};
+  const bolHistoryLastTier = {};
+
+  for (let i = 1; i < uniqueSnapshots.length; i++) {
+    const prevS = uniqueSnapshots[i - 1].players || {};
+    const currS = uniqueSnapshots[i].players || {};
+
+    const cutPartyDeltas = partyKeys.map(k => (currS[k] && prevS[k]) ? Number(((currS[k].score - prevS[k].score) * 100).toFixed(2)) : 0);
+    const cutRivalDeltas = rivalKeys.map(k => (currS[k] && prevS[k]) ? Number(((currS[k].score - prevS[k].score) * 100).toFixed(2)) : 0);
+
+    const cutPartyBase = computeGroupBaselineDelta(cutPartyDeltas);
+    const cutRivalBase = computeGroupBaselineDelta(cutRivalDeltas);
+
+    for (const k of partyKeys) {
+      if (currS[k] && prevS[k] && cutPartyBase) {
+        const d = Number(((currS[k].score - prevS[k].score) * 100).toFixed(2));
+        const bol = classifyBolFromRatio(d / cutPartyBase, d);
+        if (bol) {
+          bolHistoryCount[k] = (bolHistoryCount[k] || 0) + 1;
+          bolHistoryLastTier[k] = bol.tier;
+        }
+      }
+    }
+
+    for (const k of rivalKeys) {
+      if (currS[k] && prevS[k] && cutRivalBase) {
+        const d = Number(((currS[k].score - prevS[k].score) * 100).toFixed(2));
+        const bol = classifyBolFromRatio(d / cutRivalBase, d);
+        if (bol) {
+          bolHistoryCount[k] = (bolHistoryCount[k] || 0) + 1;
+          bolHistoryLastTier[k] = bol.tier;
+        }
+      }
+    }
+  }
+
+  // 3. Attach current-cut Bol status & historical Bol count to every enriched player
+  enrichedPlayers.forEach(p => {
+    const key = p.name.toLowerCase();
+    const groupBase = p.isParty ? myPartyBaseDelta : (p.isRival ? rivalPartyBaseDelta : rivalPartyBaseDelta);
+    const ratio = groupBase > 0 ? (p.lastDeltaExp / groupBase) : 1;
+    p.activeBol = classifyBolFromRatio(ratio, p.lastDeltaExp);
+    p.bolRatio = groupBase > 0 ? Number(ratio.toFixed(2)) : 1.0;
+    p.bolsUsedCount = bolHistoryCount[key] || 0;
+    p.lastBolTier = bolHistoryLastTier[key] || null;
+  });
+
   const partyMembers = config.party.map(name => {
     const found = enrichedPlayers.find(p => p.name.toLowerCase() === name.toLowerCase());
     return found || {
@@ -858,7 +988,8 @@ function buildDashboardData() {
       masterExp: 0,
       score: 400,
       isParty: true,
-      notFound: true
+      notFound: true,
+      bolsUsedCount: 0
     };
   }).sort((a, b) => b.score - a.score);
 
@@ -882,21 +1013,26 @@ function buildDashboardData() {
     };
   });
 
+  const rivalPartyMembers = competitors.filter(c => c.isRival);
+  const myPartyAvgDelta = myPartyDeltas.length > 0
+    ? Number((myPartyDeltas.reduce((a, b) => a + b, 0) / myPartyDeltas.length).toFixed(2))
+    : 0;
+  const rivalPartyAvgDelta = rivalPartyDeltas.length > 0
+    ? Number((rivalPartyDeltas.reduce((a, b) => a + b, 0) / rivalPartyDeltas.length).toFixed(2))
+    : 0;
+
+  const partyIntel = {
+    myPartyBaseDelta,
+    rivalPartyBaseDelta,
+    myPartyAvgDelta,
+    rivalPartyAvgDelta,
+    lureoAdvantagePct,
+    activePartyBols: partyMembers.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol })),
+    activeRivalBols: rivalPartyMembers.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol }))
+  };
+
   const top5Competitors = competitors.slice(0, 5).map(p => p.name);
   const chartTargets = [...config.party, ...top5Competitors];
-
-  // Deduplicate snapshots by webUpdateTime for clean chart progression
-  const uniqueSnapshots = [];
-  const seenCuts = new Set();
-  for (const s of snapshots) {
-    const cutKey = s.webUpdateTime || s.timestamp;
-    if (!seenCuts.has(cutKey) || uniqueSnapshots.length === 0) {
-      seenCuts.add(cutKey);
-      uniqueSnapshots.push(s);
-    } else {
-      uniqueSnapshots[uniqueSnapshots.length - 1] = s;
-    }
-  }
 
   const chartSeries = chartTargets.map(targetName => {
     const key = targetName.toLowerCase();
@@ -939,6 +1075,7 @@ function buildDashboardData() {
       snapshotCount: uniqueSnapshots.length,
       totalTrackedPlayers: enrichedPlayers.length
     },
+    partyIntel,
     partyMembers,
     competitors,
     leaderboard: enrichedPlayers.slice(0, TOP_LIMIT),

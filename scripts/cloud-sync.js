@@ -154,13 +154,23 @@ async function run() {
     const partyLines = dash.partyMembers.map(p => {
       const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : `(\`0.00%\`)`;
       const missing = (100 - (p.masterExp || 0)).toFixed(2);
-      return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta} *(Falta \`${missing}%\` p/ ${p.totalLevel + 1})*`;
+      const bolTag = p.activeBol ? ` **[${p.activeBol.label}]**` : '';
+      return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta}${bolTag} *(Falta \`${missing}%\`)*`;
     });
 
     const topRivals = dash.competitors.slice(0, 5).map(p => {
       const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : '';
-      return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}`;
+      const bolTag = p.activeBol ? ` **[${p.activeBol.label}]**` : '';
+      const histTag = p.bolsUsedCount > 0 ? ` *(Bols: ${p.bolsUsedCount})*` : '';
+      return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}${bolTag}${histTag}`;
     });
+
+    let intelSummary = '';
+    if (dash.partyIntel && dash.partyIntel.myPartyBaseDelta > 0 && dash.partyIntel.rivalPartyBaseDelta > 0) {
+      const adv = dash.partyIntel.lureoAdvantagePct;
+      const sign = adv >= 0 ? `+${adv}%` : `${adv}%`;
+      intelSummary = `\n⚡ **Base Lureo Party:** \`+${dash.partyIntel.myPartyBaseDelta}%/corte\` vs **Base Rival:** \`+${dash.partyIntel.rivalPartyBaseDelta}%/corte\` (**\`${sign}\` efectividad de Lureo**)`;
+    }
 
     const top20 = (dash.leaderboard || []).slice(0, 20);
     const tableRows = top20.map(p => {
@@ -197,7 +207,7 @@ async function run() {
         embeds: [{
           title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel 1800`,
           color: alerts.length > 0 ? 0xf59e0b : 0x10b981,
-          description: `Corte Oficial Web: **\`${officialCut}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**`,
+          description: `Corte Oficial Web: **\`${officialCut}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**${intelSummary}`,
           fields,
           footer: { text: 'Mu Race Command Center • Auto-Sync Activo' },
           timestamp: new Date().toISOString()
