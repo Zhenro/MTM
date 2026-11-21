@@ -483,22 +483,10 @@ function buildTacticalDiscordPayload(dash, config, alerts = []) {
 
 async function sendFullTacticalDiscordReport(webhookUrl, dash, config, alerts = []) {
   const mainPayload = buildTacticalDiscordPayload(dash, config, alerts);
-  const classEmbeds = buildClassRankingsEmbeds(dash);
-  const classPayloads = classEmbeds.map(emb => ({
-    username: 'MU Race Command Center',
-    embeds: [emb]
-  }));
-
   const res1 = await sendDiscordWebhook(webhookUrl, mainPayload);
-  if (res1.ok) {
-    for (const cp of classPayloads) {
-      await new Promise(r => setTimeout(r, 450));
-      await sendDiscordWebhook(webhookUrl, cp);
-    }
-  }
   return {
     ...res1,
-    fallbackPayloads: res1.cloudflare1015 ? [mainPayload, ...classPayloads] : undefined
+    fallbackPayloads: res1.cloudflare1015 ? [mainPayload] : undefined
   };
 }
 
