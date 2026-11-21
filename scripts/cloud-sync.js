@@ -1,9 +1,12 @@
 const https = require('https');
+const fs = require('fs');
+const path = require('path');
 
 const REMOTE_SYNC_URL = process.env.REMOTE_SYNC_URL || 'https://mtm-g18b.onrender.com';
 const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
 const DEFAULT_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3MzQ5MjQxODE1MjYzMjQyMC9mTGFVdHdfQmo3aHhaU0Y1cTUxUHlRN0FmOHlVN1AzWjZ5aGxXMFUwN3phOF9VWWZzSlZYNDctcWs1YkwyZ2N1YnVRRw==';
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || Buffer.from(DEFAULT_WEBHOOK_B64, 'base64').toString('utf8');
+const LOCAL_HISTORY_FILE = path.join(__dirname, '..', 'data', 'history.json');
 
 const CLASSES = [
   'elf', 'alchemist', 'lord', 'rune', 'gladiator', 'crusader', 'knight',
@@ -142,6 +145,31 @@ async function run() {
 
   const ingestData = await ingestRes.json();
   console.log('Render ingest response:', ingestRes.status, ingestData.ok);
+
+  // Persist snapshot locally in data/history.json so git pushes never revert Render to old cuts
+  try {
+    if (fs.existsSync(LOCAL_HISTORY_FILE)) {
+      const localHist = JSON.parse(fs.readFileSync(LOCAL_HISTORY_FILE, 'utf8'));
+      const compact = {};
+      top100.forEach(p => {
+        compact[p.name.toLowerCase()] = {
+          name: p.name, totalLevel: p.totalLevel, masterLevel: p.masterLevel,
+          masterExp: p.masterExp, score: p.score, raceRank: p.raceRank
+        };
+      });
+      if (!localHist.snapshots.some(s => s.webUpdateTime === officialCut)) {
+        localHist.snapshots.push({
+          timestamp: new Date().toISOString(),
+          webUpdateTime: officialCut,
+          players: compact
+        });
+      }
+      localHist.latestPlayers = top100;
+      localHist.lastWebUpdate = officialCut;
+      localHist.lastFetchAt = new Date().toISOString();
+      fs.writeFileSync(LOCAL_HISTORY_FILE, JSON.stringify(localHist, null, 2));
+    }
+  } catch (e) {}
 
   // If Render's shared IP hit Discord Cloudflare 1015, send the Tactical Report directly from this worker!
   if (ingestData && ingestData.state && DISCORD_WEBHOOK_URL) {

@@ -113,6 +113,9 @@ function saveHistory(hist) {
   fs.writeFileSync(HISTORY_FILE, JSON.stringify(hist, null, 2));
 }
 
+// Persistent Cloud Backup: allows cloud-sync worker to back up and restore full multi-cut history across Render redeploys
+let isRestoringHistory = false;
+
 // SSE Real-time clients
 const sseClients = new Set();
 
@@ -751,12 +754,17 @@ async function scrapeAllRankings(forceFull = false) {
   }
 }
 
+// Calibrated for Mu The Matrix Additive EXP System (Seal/Pet/Party/Event Base ~350-450% EXP)
+// where a 30-min or 60-min Bol of +50%, +100%, or +200% translates to:
+// - Bol 50%:  +8% to +17% net gain over unboosted party baseline
+// - Bol 100%: +18% to +33% net gain over unboosted party baseline
+// - Bol 200%: +34%+ net gain over unboosted party baseline
 function classifyBolFromRatio(ratio, deltaExp) {
-  if (!deltaExp || deltaExp <= 0.05 || !ratio || ratio < 1.11) {
+  if (!deltaExp || deltaExp <= 0.05 || !ratio || ratio < 1.08) {
     return null;
   }
   const boostPct = Math.round((ratio - 1) * 100);
-  if (ratio >= 1.65) {
+  if (ratio >= 1.34) {
     return {
       tier: '200%',
       label: `⚡ BOL 200% (+${boostPct}%)`,
@@ -766,7 +774,7 @@ function classifyBolFromRatio(ratio, deltaExp) {
       ratio: Number(ratio.toFixed(2))
     };
   }
-  if (ratio >= 1.35) {
+  if (ratio >= 1.18) {
     return {
       tier: '100%',
       label: `🔥 BOL 100% (+${boostPct}%)`,
@@ -1124,6 +1132,11 @@ const server = http.createServer(async (req, res) => {
   if (urlObj.pathname === '/api/state' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify(buildDashboardData()));
+  }
+
+  if (urlObj.pathname === '/api/history-backup' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify(loadHistory()));
   }
 
   if (urlObj.pathname === '/api/refresh' && req.method === 'POST') {
