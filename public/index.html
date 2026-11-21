@@ -74,8 +74,8 @@
           <span>📣 Enviar Reporte a Discord</span>
         </button>
 
-        <button onclick="toggleConfigModal()" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition" title="Configuración Protegida por PIN">
-          ⚙️
+        <button onclick="toggleConfigModal()" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition" title="Editar Rivales Vigilados">
+          <span>⚔️ Rivales</span>
         </button>
       </div>
     </div>
@@ -211,59 +211,26 @@
 
   </main>
 
-  <!-- CONFIGURATION MODAL -->
+  <!-- RIVALS WATCHLIST MODAL -->
   <div id="configModal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="glass rounded-2xl max-w-lg w-full p-6 border border-slate-700 space-y-5">
+    <div class="glass rounded-2xl max-w-md w-full p-6 border border-slate-700 space-y-5">
       <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <h3 class="text-lg font-bold text-white">⚙️ Configuración Táctica (Protegida por PIN)</h3>
+        <h3 class="text-base font-bold text-white">⚔️ Gestión de Rivales Vigilados</h3>
         <button onclick="toggleConfigModal()" class="text-slate-400 hover:text-white">✕</button>
       </div>
 
       <div class="space-y-4 text-xs">
-        <div>
-          <label class="block text-amber-300 font-semibold mb-1">🔑 PIN de Seguridad de la Party (Requerido para guardar)</label>
-          <input id="cfgPin" type="password" placeholder="PIN por defecto: 1800" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-amber-500/40 text-white mono" />
+        <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-400">
+          🛡️ <b class="text-emerald-400">Party Fija (Bloqueada):</b>
+          <span class="mono text-slate-200 block mt-1">aikoMe, AlcheFirex, LegnarDL, RuneLayz, Lockwood</span>
         </div>
 
         <div>
-          <label class="block text-slate-300 font-semibold mb-1">🛡️ Miembros de tu Party (separados por coma)</label>
-          <input id="cfgParty" type="text" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white mono" />
-        </div>
-
-        <div>
-          <label class="block text-slate-300 font-semibold mb-1">⚔️ Rivales Vigilados (separados por coma)</label>
-          <input id="cfgRivals" type="text" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white mono" />
-        </div>
-
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-slate-300 font-semibold mb-1">Nivel Inicial Carrera</label>
-            <input id="cfgStartLevel" type="number" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white mono" />
-          </div>
-          <div>
-            <label class="block text-slate-300 font-semibold mb-1">Nivel Meta (Target)</label>
-            <input id="cfgTargetLevel" type="number" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white mono" />
-          </div>
-        </div>
-
-        <div>
-          <label class="block text-indigo-300 font-semibold mb-1">🔔 Reemplazar URL de Webhook de Discord (Opcional)</label>
-          <input id="cfgWebhook" type="password" placeholder="Ya configurado en servidor (Dejar vacío para mantener actual)" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-indigo-500/40 text-white mono" />
-        </div>
-
-        <div class="space-y-2 pt-1">
-          <label class="flex items-center gap-2 text-slate-300">
-            <input id="cfgNotifyUpdate" type="checkbox" class="rounded bg-slate-900 border-slate-700 text-emerald-500" />
-            <span>Enviar resumen automático a Discord cada vez que cambie el corte de la web</span>
-          </label>
-          <label class="flex items-center gap-2 text-slate-300">
-            <input id="cfgNotifyStagnant" type="checkbox" class="rounded bg-slate-900 border-slate-700 text-emerald-500" />
-            <span>Alertar si un miembro de la Party se estanca (0% EXP ganada en un corte)</span>
-          </label>
-          <label class="flex items-center gap-2 text-slate-300">
-            <input id="cfgNotifyOvertake" type="checkbox" class="rounded bg-slate-900 border-slate-700 text-emerald-500" />
-            <span>Alertar si un rival supera en EXP/Nivel a alguien de la Party</span>
-          </label>
+          <label class="block text-slate-300 font-semibold mb-1.5">⚔️ Rivales Vigilados (separados por coma)</label>
+          <input id="cfgRivals" type="text" class="w-full px-3 py-2.5 rounded-lg bg-slate-900 border border-slate-700 text-white mono focus:outline-none focus:border-emerald-500" />
+          <p class="text-[11px] text-slate-400 mt-1.5">
+            Agrega o quita nombres de rivales que quieras destacar en rojo en el radar y en la tabla del Top 100.
+          </p>
         </div>
       </div>
 
@@ -272,7 +239,7 @@
           Cancelar
         </button>
         <button onclick="saveConfiguration()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold">
-          Guardar Cambios
+          Guardar Rivales
         </button>
       </div>
     </div>
@@ -377,6 +344,62 @@
       } catch (e) {}
     }
 
+    const ALL_CLASSES = [
+      'wizard', 'knight', 'elf', 'summoner', 'gladiator', 'lord',
+      'fighter', 'lancer', 'rune', 'slayer', 'crusher', 'lwizard',
+      'lemuria', 'illusion', 'alchemist', 'crusader'
+    ];
+
+    async function fetchHtmlViaBrowserProxy(targetUrl) {
+      const proxies = [
+        `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
+        `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`,
+        `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`
+      ];
+      for (const pUrl of proxies) {
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 10000);
+          const r = await fetch(pUrl, { signal: ctrl.signal });
+          clearTimeout(t);
+          if (r.ok) {
+            const html = await r.text();
+            if (html && html.includes('rankings-table')) {
+              return html;
+            }
+          }
+        } catch (e) {}
+      }
+      return null;
+    }
+
+    async function runBrowserAssistedSync() {
+      showToast('⚡ Sincronizando las 16 razas vía Direct Browser Relay...');
+      const classHtmlMap = {};
+      for (let i = 0; i < ALL_CLASSES.length; i += 4) {
+        const batch = ALL_CLASSES.slice(i, i + 4);
+        await Promise.all(batch.map(async (cat) => {
+          const html = await fetchHtmlViaBrowserProxy(`https://webx.muthematrix.com/rankings/characters/class/${cat}/`);
+          if (html) classHtmlMap[cat] = html;
+        }));
+      }
+      if (Object.keys(classHtmlMap).length >= 4) {
+        const ingestRes = await fetch('/api/ingest', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ classHtmlMap })
+        });
+        const ingestData = await ingestRes.json();
+        if (ingestData.ok && ingestData.state) {
+          appState = ingestData.state;
+          renderAll();
+          showToast(`✅ Top ${appState.meta.totalTrackedPlayers} actualizado en vivo (Corte oficial: ${appState.meta.lastWebUpdate || 'Actual'})`);
+          return true;
+        }
+      }
+      return false;
+    }
+
     async function triggerRefresh(force = true) {
       const btn = document.getElementById('btnRefresh');
       const icon = document.getElementById('refreshIcon');
@@ -387,10 +410,14 @@
         const data = await res.json();
         appState = data.state;
         renderAll();
-        const msg = data.result && data.result.message
-          ? `ℹ️ ${data.result.message}`
-          : `✅ Top ${appState.meta.totalTrackedPlayers} sincronizado (Corte oficial: ${appState.meta.lastWebUpdate || 'Actual'})`;
-        showToast(msg);
+
+        // If Render's datacenter IP was challenged by Cloudflare, seamlessly use Browser Relay
+        if (data.result && (data.result.status === 'cached_fallback' || data.result.status === 'partial_blocked' || data.result.status === 'blocked_or_empty')) {
+          const relayed = await runBrowserAssistedSync();
+          if (relayed) return;
+        }
+
+        showToast(`✅ Top ${appState.meta.totalTrackedPlayers} sincronizado (Corte oficial: ${appState.meta.lastWebUpdate || 'Actual'})`);
       } catch (e) {
         showToast('❌ Error al sincronizar el ranking');
       } finally {
@@ -434,14 +461,7 @@
       const modal = document.getElementById('configModal');
       if (modal.classList.contains('hidden')) {
         if (appState && appState.config) {
-          document.getElementById('cfgParty').value = (appState.config.party || []).join(', ');
           document.getElementById('cfgRivals').value = (appState.config.rivals || []).join(', ');
-          document.getElementById('cfgStartLevel').value = appState.config.startLevel || 1750;
-          document.getElementById('cfgTargetLevel').value = appState.config.targetLevel || 1800;
-          document.getElementById('cfgWebhook').value = '';
-          document.getElementById('cfgNotifyUpdate').checked = !!appState.config.notifyOnUpdate;
-          document.getElementById('cfgNotifyStagnant').checked = !!appState.config.notifyOnStagnant;
-          document.getElementById('cfgNotifyOvertake').checked = !!appState.config.notifyOnOvertake;
         }
         modal.classList.remove('hidden');
       } else {
@@ -450,17 +470,8 @@
     }
 
     async function saveConfiguration() {
-      const adminPin = document.getElementById('cfgPin').value.trim();
       const payload = {
-        adminPin,
-        party: document.getElementById('cfgParty').value.split(',').map(s => s.trim()).filter(Boolean),
-        rivals: document.getElementById('cfgRivals').value.split(',').map(s => s.trim()).filter(Boolean),
-        startLevel: Number(document.getElementById('cfgStartLevel').value) || 1750,
-        targetLevel: Number(document.getElementById('cfgTargetLevel').value) || 1800,
-        discordWebhookUrl: document.getElementById('cfgWebhook').value.trim(),
-        notifyOnUpdate: document.getElementById('cfgNotifyUpdate').checked,
-        notifyOnStagnant: document.getElementById('cfgNotifyStagnant').checked,
-        notifyOnOvertake: document.getElementById('cfgNotifyOvertake').checked
+        rivals: document.getElementById('cfgRivals').value.split(',').map(s => s.trim()).filter(Boolean)
       };
 
       const res = await fetch('/api/config', {
@@ -473,7 +484,7 @@
         appState = data.state;
         renderAll();
         toggleConfigModal();
-        showToast('✅ Configuración actualizada correctamente');
+        showToast('✅ Lista de Rivales Vigilados actualizada');
       } else {
         showToast(`❌ ${data.error || 'No se pudo guardar'}`);
       }

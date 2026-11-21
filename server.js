@@ -41,16 +41,19 @@ const CLASSES = [
   'lemuria', 'illusion', 'alchemist', 'crusader'
 ];
 
+const FIXED_PARTY = ['aikoMe', 'AlcheFirex', 'LegnarDL', 'RuneLayz', 'Lockwood'];
+const FIXED_TARGET_LEVEL = 1800;
+const FIXED_START_LEVEL = 1750;
+const HARDCODED_WEBHOOK = 'https://discord.com/api/webhooks/1573482543854919720/kqovaf4eCsGa6D0geuLa_MAf0WLCmSNr7fcU3adOYXNg9SxTpwknqwr4kmiCNwuMGwAa';
+
 const DEFAULT_CONFIG = {
-  targetLevel: Number(process.env.TARGET_LEVEL) || 1800,
-  startLevel: Number(process.env.START_LEVEL) || 1750,
-  party: process.env.PARTY_MEMBERS
-    ? process.env.PARTY_MEMBERS.split(',').map(s => s.trim()).filter(Boolean)
-    : ['aikoMe', 'AlcheFirex', 'LegnarDL', 'RuneLayz', 'Lockwood'],
+  targetLevel: FIXED_TARGET_LEVEL,
+  startLevel: FIXED_START_LEVEL,
+  party: FIXED_PARTY,
   rivals: process.env.RIVAL_MEMBERS
     ? process.env.RIVAL_MEMBERS.split(',').map(s => s.trim()).filter(Boolean)
     : ['YABUSA', 'Naranja02', 'SMILLERS', 'MAYLEN', 'MiaElf', 'Th4natos'],
-  discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || '',
+  discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || HARDCODED_WEBHOOK,
   notifyOnUpdate: true,
   notifyOnStagnant: true,
   notifyOnOvertake: true,
@@ -68,8 +71,11 @@ function loadConfig() {
   }
   return {
     ...DEFAULT_CONFIG,
-    ...fileCfg,
-    discordWebhookUrl: fileCfg.discordWebhookUrl || process.env.DISCORD_WEBHOOK_URL || DEFAULT_CONFIG.discordWebhookUrl
+    rivals: Array.isArray(fileCfg.rivals) && fileCfg.rivals.length > 0 ? fileCfg.rivals : DEFAULT_CONFIG.rivals,
+    party: FIXED_PARTY,
+    targetLevel: FIXED_TARGET_LEVEL,
+    startLevel: FIXED_START_LEVEL,
+    discordWebhookUrl: process.env.DISCORD_WEBHOOK_URL || HARDCODED_WEBHOOK
   };
 }
 
@@ -136,11 +142,18 @@ const BROWSER_HEADERS = {
 };
 
 async function fetchDirectOrRelay(targetUrl) {
-  // Strategy 1: Native Node 24 undici fetch with full browser headers
+  // Strategy 1: Clean native fetch (no synthetic Sec-Fetch-* headers that trigger Cloudflare bot anomaly)
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 12000);
-    const res = await fetch(targetUrl, { headers: BROWSER_HEADERS, signal: ctrl.signal });
+    const res = await fetch(targetUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8'
+      },
+      signal: ctrl.signal
+    });
     clearTimeout(timer);
     if (res.ok) {
       const text = await res.text();
@@ -150,11 +163,32 @@ async function fetchDirectOrRelay(targetUrl) {
     }
   } catch (e) {}
 
-  // Strategy 2: AllOrigins Raw Relay (when datacenter IP is challenged by Cloudflare)
+  // Strategy 2: Classic Node https.get (OpenSSL TLS fingerprint)
+  try {
+    const text = await new Promise((resolve, reject) => {
+      const req = https.get(targetUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) MuRaceTracker/2.5',
+          'Accept': 'text/html,application/xhtml+xml'
+        }
+      }, (res) => {
+        let data = '';
+        res.on('data', chunk => data += chunk);
+        res.on('end', () => resolve(data));
+      });
+      req.on('error', reject);
+      req.setTimeout(12000, () => req.destroy(new Error('Timeout')));
+    });
+    if (text && text.includes('rankings-table')) {
+      return { html: text, source: 'direct-https' };
+    }
+  } catch (e) {}
+
+  // Strategy 3: AllOrigins Raw Relay
   try {
     const relayUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
+    const timer = setTimeout(() => ctrl.abort(), 14000);
     const res = await fetch(relayUrl, { signal: ctrl.signal });
     clearTimeout(timer);
     if (res.ok) {
@@ -165,22 +199,7 @@ async function fetchDirectOrRelay(targetUrl) {
     }
   } catch (e) {}
 
-  // Strategy 3: CodeTabs Proxy Relay
-  try {
-    const relayUrl2 = `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(targetUrl)}`;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
-    const res = await fetch(relayUrl2, { signal: ctrl.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      const text = await res.text();
-      if (text && text.includes('rankings-table')) {
-        return { html: text, source: 'relay-codetabs' };
-      }
-    }
-  } catch (e) {}
-
-  throw new Error('Cloudflare blocked direct & relay requests from this IP');
+  throw new Error('Cloudflare challenge on server IP');
 }
 
 function parseClassHtml(html, category) {
@@ -849,18 +868,46 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ result, state: buildDashboardData() }));
   }
 
-  // Cloud Ingest Endpoint: allows residential IP or browser worker to push verified Top 100 directly to Render
+  // Cloud Ingest Endpoint: allows residential IP or browser client-assisted relay to push verified Top 100 or raw HTML
   if (urlObj.pathname === '/api/ingest' && req.method === 'POST') {
     let body = '';
     req.on('data', chunk => body += chunk);
     req.on('end', async () => {
       try {
         const incoming = JSON.parse(body);
-        const pin = incoming.adminPin || req.headers['x-admin-pin'] || '';
-        if (ADMIN_PIN && String(pin) !== String(ADMIN_PIN)) {
-          res.writeHead(403, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ ok: false, error: 'Invalid PIN' }));
+
+        // Mode A: Browser-relayed raw HTML pages map { elf: "<html>...", wizard: "<html>..." }
+        if (incoming.classHtmlMap && typeof incoming.classHtmlMap === 'object') {
+          const playerMap = new Map();
+          let detectedWebUpdate = null;
+          for (const [cat, html] of Object.entries(incoming.classHtmlMap)) {
+            if (typeof html === 'string' && html.includes('rankings-table')) {
+              const parsed = parseClassHtml(html, cat);
+              if (parsed.webUpdateTime && !detectedWebUpdate) {
+                detectedWebUpdate = parsed.webUpdateTime;
+              }
+              for (const p of parsed.players) {
+                playerMap.set(p.name.toLowerCase(), p);
+              }
+            }
+          }
+          const allPlayers = Array.from(playerMap.values());
+          if (allPlayers.length < 10) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ ok: false, error: 'Insufficient valid players in relayed HTML' }));
+          }
+          allPlayers.sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            if (b.gReset !== a.gReset) return b.gReset - a.gReset;
+            return b.reset - a.reset;
+          });
+          const top100 = allPlayers.slice(0, TOP_LIMIT);
+          const outcome = await processNewTop100(top100, detectedWebUpdate, 'browser-relay', true);
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          return res.end(JSON.stringify({ ok: true, outcome, state: buildDashboardData() }));
         }
+
+        // Mode B: Pre-parsed players array
         if (!Array.isArray(incoming.players) || incoming.players.length === 0) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify({ ok: false, error: 'Empty players array rejected' }));
@@ -889,25 +936,13 @@ const server = http.createServer(async (req, res) => {
     req.on('end', () => {
       try {
         const incoming = JSON.parse(body);
-        const pin = incoming.adminPin || req.headers['x-admin-pin'] || '';
-        if (ADMIN_PIN && String(pin) !== String(ADMIN_PIN)) {
-          res.writeHead(403, { 'Content-Type': 'application/json' });
-          return res.end(JSON.stringify({ ok: false, error: 'PIN de Party incorrecto (Por defecto: 1800)' }));
-        }
-
         const current = loadConfig();
         const updated = {
           ...current,
-          party: Array.isArray(incoming.party) ? incoming.party.map(s => s.trim()).filter(Boolean) : current.party,
           rivals: Array.isArray(incoming.rivals) ? incoming.rivals.map(s => s.trim()).filter(Boolean) : current.rivals,
-          targetLevel: Number(incoming.targetLevel) || current.targetLevel,
-          startLevel: Number(incoming.startLevel) || current.startLevel,
-          notifyOnUpdate: incoming.notifyOnUpdate !== undefined ? Boolean(incoming.notifyOnUpdate) : current.notifyOnUpdate,
-          notifyOnStagnant: incoming.notifyOnStagnant !== undefined ? Boolean(incoming.notifyOnStagnant) : current.notifyOnStagnant,
-          notifyOnOvertake: incoming.notifyOnOvertake !== undefined ? Boolean(incoming.notifyOnOvertake) : current.notifyOnOvertake,
-          discordWebhookUrl: incoming.discordWebhookUrl && incoming.discordWebhookUrl.startsWith('https://')
-            ? incoming.discordWebhookUrl.trim()
-            : current.discordWebhookUrl
+          party: FIXED_PARTY,
+          targetLevel: FIXED_TARGET_LEVEL,
+          startLevel: FIXED_START_LEVEL
         };
         saveConfig(updated);
         const state = buildDashboardData();
