@@ -42,6 +42,8 @@ const CLASSES = [
 ];
 
 const FIXED_PARTY = ['aikoMe', 'AlcheFirex', 'LegnarDL', 'RuneLayz', 'Lockwood'];
+const PARTY_3 = ['Th4natos', 'BICHOTAx', 'GALACTUS', 'MiaElf', 'Uzumaki'];
+const PARTY_4 = ['Emito', 'DrHouse', 'Araqiel', 'ShukaKu', 'heydeNz'];
 const FIXED_TARGET_LEVEL = 1800;
 const FIXED_START_LEVEL = 1750;
 // Encoded in Base64 so GitHub's public secret scanner doesn't auto-revoke the Discord webhook on push
@@ -338,8 +340,15 @@ function buildTacticalDiscordPayload(dash, config, alerts = []) {
   });
 
   let intelSummary = '';
-  if (dash.partyIntel && dash.partyIntel.myPartyBaseDelta > 0 && dash.partyIntel.rivalPartyBaseDelta > 0) {
-    intelSummary = `\n**Base + Lureo Party (+${dash.partyIntel.myPartyBaseDelta.toFixed(2)}%)**\n**Base + Lureo Rival (+${dash.partyIntel.rivalPartyBaseDelta.toFixed(2)}%)**`;
+  if (dash.partyIntel) {
+    const lines = [];
+    if (dash.partyIntel.myPartyBaseDelta > 0) lines.push(`**Base + Lureo Party (+${dash.partyIntel.myPartyBaseDelta.toFixed(2)}%)**`);
+    if (dash.partyIntel.rivalPartyBaseDelta > 0) lines.push(`**Base + Lureo Rival (+${dash.partyIntel.rivalPartyBaseDelta.toFixed(2)}%)**`);
+    if (dash.partyIntel.party3BaseDelta > 0) lines.push(`**Base + Lureo Party 3 (+${dash.partyIntel.party3BaseDelta.toFixed(2)}%)**`);
+    if (dash.partyIntel.party4BaseDelta > 0) lines.push(`**Base + Lureo Party 4 (+${dash.partyIntel.party4BaseDelta.toFixed(2)}%)**`);
+    if (lines.length > 0) {
+      intelSummary = '\n' + lines.join('\n');
+    }
   }
 
   // Top 20 Unified Table inside a compact monospace block with BOL column (kept strictly under Discord's 1024-char field limit)
@@ -558,13 +567,17 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
 
   const dashboardState = buildDashboardData();
 
-  // Send ONLY the full Tactical Report (with Top 20) once per new web cut (skip if remote-ingest handles Discord directly)
+  // Send ONLY the full Tactical Report (with Top 20) once per new web cut
   const cutId = detectedWebUpdate || nowIso;
-  if (!isFirstSnapshot && (webUpdateChanged || trackedDataChanged) && lastNotifiedCut !== cutId && fetchSource !== 'remote-ingest') {
+  if (!isFirstSnapshot && (webUpdateChanged || trackedDataChanged) && lastNotifiedCut !== cutId) {
     lastNotifiedCut = cutId;
     if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
       const autoDiscordPayload = buildTacticalDiscordPayload(dashboardState, config, alerts);
+      // If Render already succeeded sending to Discord directly during /api/ingest, let the caller know
       const dRes = await sendDiscordWebhook(config.discordWebhookUrl, autoDiscordPayload);
+      history.lastDiscordNotifiedCut = cutId;
+      history.lastDiscordDirectOk = Boolean(dRes.ok);
+      saveHistory(history);
       if (dRes.cloudflare1015) {
         broadcastSSE('discord_relay', {
           url: config.discordWebhookUrl,
@@ -591,6 +604,7 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
     source: fetchSource,
     recordedSnapshot: shouldAppendSnap,
     webUpdateTime: history.lastWebUpdate,
+    discordSentByServer: Boolean(history.lastDiscordDirectOk && history.lastDiscordNotifiedCut === cutId),
     totalPlayers: trimmedPlayers.length,
     alerts
   };
@@ -936,57 +950,62 @@ function buildDashboardData() {
     };
   });
 
-  // --- PARTY VS RIVAL PARTY: LUREO & BOL INTELLIGENCE ENGINE ---
+  // --- MULTI-PARTY (PARTY 1, RIVAL PARTY 2, PARTY 3, PARTY 4): LUREO & BOL INTELLIGENCE ENGINE ---
   const partyKeys = config.party.map(n => n.toLowerCase());
   const rivalKeys = config.rivals.map(n => n.toLowerCase());
+  const party3Keys = PARTY_3.map(n => n.toLowerCase());
+  const party4Keys = PARTY_4.map(n => n.toLowerCase());
 
-  // 1. Current cut baselines (Lureo base speed without Bol)
+  const party3Set = new Set(party3Keys);
+  const party4Set = new Set(party4Keys);
+
+  // 1. Current cut baselines (Lureo base speed without Bol for each of the 4 parties)
   const myPartyDeltas = enrichedPlayers.filter(p => p.isParty).map(p => p.lastDeltaExp);
   const rivalPartyDeltas = enrichedPlayers.filter(p => p.isRival).map(p => p.lastDeltaExp);
+  const party3Deltas = enrichedPlayers.filter(p => party3Set.has(p.name.toLowerCase())).map(p => p.lastDeltaExp);
+  const party4Deltas = enrichedPlayers.filter(p => party4Set.has(p.name.toLowerCase())).map(p => p.lastDeltaExp);
 
   const myPartyBaseDelta = computeGroupBaselineDelta(myPartyDeltas) || 0;
   const rivalPartyBaseDelta = computeGroupBaselineDelta(rivalPartyDeltas) || 0;
+  const party3BaseDelta = computeGroupBaselineDelta(party3Deltas) || 0;
+  const party4BaseDelta = computeGroupBaselineDelta(party4Deltas) || 0;
 
   let lureoAdvantagePct = null;
   if (myPartyBaseDelta > 0 && rivalPartyBaseDelta > 0) {
     lureoAdvantagePct = Number((((myPartyBaseDelta - rivalPartyBaseDelta) / rivalPartyBaseDelta) * 100).toFixed(1));
   }
 
-  // 2. Historical Bol Counter across all recorded SINGLE-HOUR cuts (skipping multi-hour gaps)
+  // 2. Historical Bol Counter across all recorded SINGLE-HOUR cuts (for all 4 parties)
   const bolHistoryCount = {};
   const bolHistoryLastTier = {};
 
+  const groupsList = [
+    { keys: partyKeys, name: 'Party 1' },
+    { keys: rivalKeys, name: 'Party 2 (Rival)' },
+    { keys: party3Keys, name: 'Party 3' },
+    { keys: party4Keys, name: 'Party 4' }
+  ];
+
   for (let i = 1; i < uniqueSnapshots.length; i++) {
     const gapH = getCutGapHours(uniqueSnapshots[i - 1], uniqueSnapshots[i]);
-    if (gapH > 2.2) continue; // Skip multi-hour gaps (e.g. overnight or missed cuts)
+    if (gapH > 2.2) continue;
 
     const prevS = uniqueSnapshots[i - 1].players || {};
     const currS = uniqueSnapshots[i].players || {};
 
-    const cutPartyDeltas = partyKeys.map(k => (currS[k] && prevS[k]) ? Number(((currS[k].score - prevS[k].score) * 100).toFixed(2)) : 0);
-    const cutRivalDeltas = rivalKeys.map(k => (currS[k] && prevS[k]) ? Number(((currS[k].score - prevS[k].score) * 100).toFixed(2)) : 0);
+    for (const grp of groupsList) {
+      const grpDeltas = grp.keys.map(k => (currS[k] && prevS[k]) ? Number(((currS[k].score - prevS[k].score) * 100).toFixed(2)) : 0);
+      const grpBase = computeGroupBaselineDelta(grpDeltas);
+      if (!grpBase) continue;
 
-    const cutPartyBase = computeGroupBaselineDelta(cutPartyDeltas);
-    const cutRivalBase = computeGroupBaselineDelta(cutRivalDeltas);
-
-    for (const k of partyKeys) {
-      if (currS[k] && prevS[k] && cutPartyBase) {
-        const d = Number(((currS[k].score - prevS[k].score) * 100).toFixed(2));
-        const bol = classifyBolFromRatio(d / cutPartyBase, d, gapH);
-        if (bol) {
-          bolHistoryCount[k] = (bolHistoryCount[k] || 0) + 1;
-          bolHistoryLastTier[k] = bol.tier;
-        }
-      }
-    }
-
-    for (const k of rivalKeys) {
-      if (currS[k] && prevS[k] && cutRivalBase) {
-        const d = Number(((currS[k].score - prevS[k].score) * 100).toFixed(2));
-        const bol = classifyBolFromRatio(d / cutRivalBase, d, gapH);
-        if (bol) {
-          bolHistoryCount[k] = (bolHistoryCount[k] || 0) + 1;
-          bolHistoryLastTier[k] = bol.tier;
+      for (const k of grp.keys) {
+        if (currS[k] && prevS[k]) {
+          const d = Number(((currS[k].score - prevS[k].score) * 100).toFixed(2));
+          const bol = classifyBolFromRatio(d / grpBase, d, gapH);
+          if (bol) {
+            bolHistoryCount[k] = (bolHistoryCount[k] || 0) + 1;
+            bolHistoryLastTier[k] = bol.tier;
+          }
         }
       }
     }
@@ -996,10 +1015,29 @@ function buildDashboardData() {
     ? getCutGapHours(uniqueSnapshots[uniqueSnapshots.length - 2], uniqueSnapshots[uniqueSnapshots.length - 1])
     : 1.0;
 
-  // 3. Attach current-cut Bol status & historical Bol count to every enriched player
+  // 3. Attach current-cut Bol status & historical Bol count to every enriched player using their own Party's baseline!
   enrichedPlayers.forEach(p => {
     const key = p.name.toLowerCase();
-    const groupBase = p.isParty ? myPartyBaseDelta : (p.isRival ? rivalPartyBaseDelta : rivalPartyBaseDelta);
+    p.isParty3 = party3Set.has(key);
+    p.isParty4 = party4Set.has(key);
+
+    let groupBase = rivalPartyBaseDelta;
+    if (p.isParty) {
+      groupBase = myPartyBaseDelta;
+      p.partyGroupLabel = 'Mi Party';
+    } else if (p.isRival) {
+      groupBase = rivalPartyBaseDelta;
+      p.partyGroupLabel = 'Party Rival';
+    } else if (p.isParty3) {
+      groupBase = party3BaseDelta;
+      p.partyGroupLabel = 'Party 3';
+    } else if (p.isParty4) {
+      groupBase = party4BaseDelta;
+      p.partyGroupLabel = 'Party 4';
+    } else {
+      p.partyGroupLabel = null;
+    }
+
     const ratio = groupBase > 0 ? (p.lastDeltaExp / groupBase) : 1;
     p.activeBol = classifyBolFromRatio(ratio, p.lastDeltaExp, latestCutGapHours);
     p.bolRatio = groupBase > 0 ? Number(ratio.toFixed(2)) : 1.0;
@@ -1047,6 +1085,9 @@ function buildDashboardData() {
   });
 
   const rivalPartyMembers = competitors.filter(c => c.isRival);
+  const party3Members = enrichedPlayers.filter(p => p.isParty3);
+  const party4Members = enrichedPlayers.filter(p => p.isParty4);
+
   const myPartyAvgDelta = myPartyDeltas.length > 0
     ? Number((myPartyDeltas.reduce((a, b) => a + b, 0) / myPartyDeltas.length).toFixed(2))
     : 0;
@@ -1057,11 +1098,23 @@ function buildDashboardData() {
   const partyIntel = {
     myPartyBaseDelta,
     rivalPartyBaseDelta,
+    party3BaseDelta,
+    party4BaseDelta,
     myPartyAvgDelta,
     rivalPartyAvgDelta,
     lureoAdvantagePct,
     activePartyBols: partyMembers.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol })),
-    activeRivalBols: rivalPartyMembers.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol }))
+    activeRivalBols: rivalPartyMembers.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol })),
+    activeParty3Bols: party3Members.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol })),
+    activeParty4Bols: party4Members.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol })),
+    party3Members: party3Members.map(p => ({
+      name: p.name, raceRank: p.raceRank, totalLevel: p.totalLevel, masterExp: p.masterExp,
+      lastDeltaExp: p.lastDeltaExp, activeBol: p.activeBol, bolsUsedCount: p.bolsUsedCount
+    })),
+    party4Members: party4Members.map(p => ({
+      name: p.name, raceRank: p.raceRank, totalLevel: p.totalLevel, masterExp: p.masterExp,
+      lastDeltaExp: p.lastDeltaExp, activeBol: p.activeBol, bolsUsedCount: p.bolsUsedCount
+    }))
   };
 
   const top5Competitors = competitors.slice(0, 5).map(p => p.name);

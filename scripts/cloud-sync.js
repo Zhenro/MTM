@@ -186,8 +186,9 @@ async function run() {
     fs.writeFileSync(LOCAL_HISTORY_FILE, JSON.stringify(localHist, null, 2));
   } catch (e) {}
 
-  // If Render's shared IP hit Discord Cloudflare 1015, send the Tactical Report directly from this worker!
-  if (ingestData && ingestData.state && DISCORD_WEBHOOK_URL) {
+  // Only send from this worker if Render's shared IP did NOT already deliver the Discord message!
+  const alreadySentByRender = Boolean(ingestData && ingestData.outcome && ingestData.outcome.discordSentByServer);
+  if (!alreadySentByRender && ingestData && ingestData.state && DISCORD_WEBHOOK_URL) {
     const dash = ingestData.state;
     const alerts = (ingestData.outcome && ingestData.outcome.alerts) || [];
     const avgScore = dash.partyMembers.reduce((acc, m) => acc + (m.score || 0), 0) / Math.max(1, dash.partyMembers.length);
@@ -207,8 +208,15 @@ async function run() {
     });
 
     let intelSummary = '';
-    if (dash.partyIntel && dash.partyIntel.myPartyBaseDelta > 0 && dash.partyIntel.rivalPartyBaseDelta > 0) {
-      intelSummary = `\n**Base + Lureo Party (+${dash.partyIntel.myPartyBaseDelta.toFixed(2)}%)**\n**Base + Lureo Rival (+${dash.partyIntel.rivalPartyBaseDelta.toFixed(2)}%)**`;
+    if (dash.partyIntel) {
+      const lines = [];
+      if (dash.partyIntel.myPartyBaseDelta > 0) lines.push(`**Base + Lureo Party (+${dash.partyIntel.myPartyBaseDelta.toFixed(2)}%)**`);
+      if (dash.partyIntel.rivalPartyBaseDelta > 0) lines.push(`**Base + Lureo Rival (+${dash.partyIntel.rivalPartyBaseDelta.toFixed(2)}%)**`);
+      if (dash.partyIntel.party3BaseDelta > 0) lines.push(`**Base + Lureo Party 3 (+${dash.partyIntel.party3BaseDelta.toFixed(2)}%)**`);
+      if (dash.partyIntel.party4BaseDelta > 0) lines.push(`**Base + Lureo Party 4 (+${dash.partyIntel.party4BaseDelta.toFixed(2)}%)**`);
+      if (lines.length > 0) {
+        intelSummary = '\n' + lines.join('\n');
+      }
     }
 
     const top20 = (dash.leaderboard || []).slice(0, 20);
