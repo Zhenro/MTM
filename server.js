@@ -380,7 +380,7 @@ function buildTacticalDiscordPayload(dash, config, alerts = []) {
 }
 
 // Process a newly fetched or ingested Top 100 player list
-async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'direct', forceSnapshot = false) {
+async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'direct', forceSnapshot = false, fetchedCategories = null) {
   const config = loadConfig();
   const history = loadHistory();
 
@@ -395,8 +395,35 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
     };
   }
 
+  // MERGE GUARD: If a class category failed to load in this scan, preserve players of that category
+  // (and ALWAYS preserve any Party or Rival member that wasn't returned in the partial scan)
+  const existingPlayers = Array.isArray(history.latestPlayers) ? history.latestPlayers : [];
+  const mergedMap = new Map();
+
+  // First, seed from previous valid state for missing categories or missing party/rival members
+  const partyAndRivals = new Set([...config.party, ...config.rivals].map(n => n.toLowerCase()));
+  for (const oldP of existingPlayers) {
+    const key = oldP.name.toLowerCase();
+    const catMissing = fetchedCategories && !fetchedCategories.has(oldP.category);
+    if (catMissing || partyAndRivals.has(key)) {
+      mergedMap.set(key, oldP);
+    }
+  }
+
+  // Overwrite with all freshly fetched players
+  for (const newP of topPlayers) {
+    mergedMap.set(newP.name.toLowerCase(), newP);
+  }
+
+  const combinedPlayers = Array.from(mergedMap.values());
+  combinedPlayers.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.gReset !== a.gReset) return b.gReset - a.gReset;
+    return b.reset - a.reset;
+  });
+
   // Strictly keep Top 100
-  const trimmedPlayers = topPlayers.slice(0, TOP_LIMIT);
+  const trimmedPlayers = combinedPlayers.slice(0, TOP_LIMIT);
   trimmedPlayers.forEach((p, idx) => {
     p.raceRank = idx + 1;
   });
@@ -607,30 +634,55 @@ async function scrapeAllRankings(forceFull = false) {
       };
     }
 
-    // SMART POLLING STEP 2: Fetch remaining 15 classes
+    // SMART POLLING STEP 2: Fetch remaining 15 classes with Priority Classes FIRST (alchemist, lord, rune, gladiator)
     const playerMap = new Map();
-    for (const p of probeParsed.players) {
-      playerMap.set(p.name.toLowerCase(), p);
+    const fetchedCategories = new Set();
+    if (probeParsed.players.length > 0) {
+      fetchedCategories.add('elf');
+      for (const p of probeParsed.players) {
+        playerMap.set(p.name.toLowerCase(), p);
+      }
     }
 
-    const remainingClasses = CLASSES.filter(c => c !== 'elf');
-    for (let i = 0; i < remainingClasses.length; i += 4) {
-      const batch = remainingClasses.slice(i, i + 4);
-      const results = await Promise.all(
-        batch.map(async (cat) => {
-          try {
-            const r = await fetchDirectOrRelay(`https://webx.muthematrix.com/rankings/characters/class/${cat}/`);
-            return parseClassHtml(r.html, cat);
-          } catch (err) {
-            return { players: [], webUpdateTime: null };
-          }
-        })
-      );
+    const priorityOrder = [
+      'alchemist', 'lord', 'rune', 'gladiator', 'crusader', 'knight',
+      'lancer', 'fighter', 'summoner', 'illusion', 'crusher', 'lwizard',
+      'wizard', 'lemuria', 'slayer'
+    ];
 
-      for (const res of results) {
-        for (const p of res.players) {
-          playerMap.set(p.name.toLowerCase(), p);
+    async function fetchCategoryWithRetry(cat, retries = 2) {
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          if (attempt > 0) {
+            await new Promise(r => setTimeout(r, 600 * attempt));
+          }
+          const r = await fetchDirectOrRelay(`https://webx.muthematrix.com/rankings/characters/class/${cat}/`);
+          const parsed = parseClassHtml(r.html, cat);
+          if (parsed.players.length > 0) {
+            return parsed;
+          }
+        } catch (err) {}
+      }
+      return { players: [], webUpdateTime: null };
+    }
+
+    // Fetch in smaller batches of 2 with a 350ms pause to avoid Cloudflare burst rate-limit after class #7
+    for (let i = 0; i < priorityOrder.length; i += 2) {
+      const batch = priorityOrder.slice(i, i + 2);
+      const results = await Promise.all(batch.map(cat => fetchCategoryWithRetry(cat, 2)));
+
+      for (let j = 0; j < batch.length; j++) {
+        const cat = batch[j];
+        const res = results[j];
+        if (res.players.length > 0) {
+          fetchedCategories.add(cat);
+          for (const p of res.players) {
+            playerMap.set(p.name.toLowerCase(), p);
+          }
         }
+      }
+      if (i + 2 < priorityOrder.length) {
+        await new Promise(r => setTimeout(r, 350));
       }
     }
 
@@ -654,9 +706,8 @@ async function scrapeAllRankings(forceFull = false) {
       return b.reset - a.reset;
     });
 
-    // Keep only Top 100
-    const top100 = allPlayers.slice(0, TOP_LIMIT);
-    const outcome = await processNewTop100(top100, detectedWebUpdate, probeResult.source, forceFull);
+    // Pass all fetched players + fetchedCategories so processNewTop100 merges any missing class seamlessly
+    const outcome = await processNewTop100(allPlayers, detectedWebUpdate, probeResult.source, forceFull, fetchedCategories);
     isScraping = false;
     return outcome;
   } catch (err) {
@@ -933,6 +984,7 @@ const server = http.createServer(async (req, res) => {
         // Mode A: Browser-relayed raw HTML pages map { elf: "<html>...", wizard: "<html>..." }
         if (incoming.classHtmlMap && typeof incoming.classHtmlMap === 'object') {
           const playerMap = new Map();
+          const fetchedCategories = new Set();
           let detectedWebUpdate = null;
           for (const [cat, html] of Object.entries(incoming.classHtmlMap)) {
             if (typeof html === 'string' && html.includes('rankings-table')) {
@@ -940,8 +992,11 @@ const server = http.createServer(async (req, res) => {
               if (parsed.webUpdateTime && !detectedWebUpdate) {
                 detectedWebUpdate = parsed.webUpdateTime;
               }
-              for (const p of parsed.players) {
-                playerMap.set(p.name.toLowerCase(), p);
+              if (parsed.players.length > 0) {
+                fetchedCategories.add(cat);
+                for (const p of parsed.players) {
+                  playerMap.set(p.name.toLowerCase(), p);
+                }
               }
             }
           }
@@ -955,8 +1010,7 @@ const server = http.createServer(async (req, res) => {
             if (b.gReset !== a.gReset) return b.gReset - a.gReset;
             return b.reset - a.reset;
           });
-          const top100 = allPlayers.slice(0, TOP_LIMIT);
-          const outcome = await processNewTop100(top100, detectedWebUpdate, 'browser-relay', true);
+          const outcome = await processNewTop100(allPlayers, detectedWebUpdate, 'browser-relay', true, fetchedCategories);
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           return res.end(JSON.stringify({ ok: true, outcome, state: buildDashboardData() }));
         }
