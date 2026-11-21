@@ -870,6 +870,10 @@
     fetchState();
     connectSSE();
     setInterval(fetchState, 60000);
+    // Automatic background cut check every 3 minutes from open dashboard tabs
+    setInterval(() => {
+      triggerRefresh(false);
+    }, 180000);
   </script>
 </body>
 </html>
