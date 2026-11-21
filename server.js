@@ -304,6 +304,81 @@ async function sendDiscordWebhook(webhookUrl, payload) {
   });
 }
 
+let lastNotifiedCut = null;
+
+function buildTacticalDiscordPayload(dash, config, alerts = []) {
+  const avgScore = dash.partyMembers.reduce((acc, m) => acc + (m.score || 0), 0) / Math.max(1, dash.partyMembers.length);
+  const avgLvl = Math.floor(avgScore);
+  const avgExp = ((avgScore - avgLvl) * 100).toFixed(2);
+
+  const partyLines = dash.partyMembers.map(p => {
+    const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : `(\`0.00%\`)`;
+    const missing = (100 - (p.masterExp || 0)).toFixed(2);
+    return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta} *(Falta \`${missing}%\` p/ ${p.totalLevel + 1})*`;
+  });
+
+  const topRivals = dash.competitors.slice(0, 5).map(p => {
+    const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : '';
+    return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}`;
+  });
+
+  // Top 20 Unified Table inside a compact monospace block
+  const top20 = (dash.leaderboard || []).slice(0, 20);
+  const tableRows = top20.map(p => {
+    const tag = p.isParty ? '🛡️' : (p.isRival ? '⚔️' : '  ');
+    const rk = `#${p.raceRank}`.padEnd(3, ' ');
+    const nm = (p.name || '').slice(0, 12).padEnd(12, ' ');
+    const lv = String(p.totalLevel);
+    const ex = `${(p.masterExp || 0).toFixed(2)}%`.padStart(6, ' ');
+    const dl = p.lastDeltaExp > 0 ? `+${p.lastDeltaExp.toFixed(2)}%` : ' 0.00%';
+    return `${tag}${rk} ${nm} | ${lv} | ${ex} | ${dl}`;
+  });
+
+  const top20Block = '```text\n' +
+    '   POS PERSONAJE    | LVL  |  EXP % | CORTE\n' +
+    '---------------------------------------------\n' +
+    tableRows.join('\n') +
+    '\n```';
+
+  const fields = [
+    {
+      name: '🛡️ Mi Party (5 Integrantes)',
+      value: partyLines.join('\n') || 'Sin datos'
+    },
+    {
+      name: '⚔️ Rivales Directos Cercanos',
+      value: topRivals.join('\n') || 'Sin datos'
+    },
+    {
+      name: '🏆 Tabla Top 20 de la Carrera (🛡️=Party | ⚔️=Rival)',
+      value: top20Block
+    }
+  ];
+
+  if (alerts && alerts.length > 0) {
+    fields.push({
+      name: '🔔 Alertas Tácticas del Corte',
+      value: alerts.slice(0, 8).join('\n')
+    });
+  }
+
+  return {
+    username: 'MU Race Command Center',
+    embeds: [
+      {
+        title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel ${config.targetLevel}`,
+        color: alerts && alerts.length > 0 ? 0xf59e0b : 0x10b981,
+        description: `Corte Oficial Web: **\`${dash.meta.lastWebUpdate || 'En Vivo'}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**`,
+        fields,
+        footer: {
+          text: 'Mu Race Command Center • Top 100 Tracker'
+        },
+        timestamp: new Date().toISOString()
+      }
+    ]
+  };
+}
+
 // Process a newly fetched or ingested Top 100 player list
 async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'direct', forceSnapshot = false) {
   const config = loadConfig();
@@ -361,7 +436,6 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
 
     if (prevSnapshot && (webUpdateChanged || trackedDataChanged)) {
       const partySet = new Set(config.party.map(n => n.toLowerCase()));
-      const partyLines = [];
       const stagnantMembers = [];
       const levelUpMembers = [];
 
@@ -369,27 +443,18 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
         const key = memberName.toLowerCase();
         const curr = compactPlayers[key];
         const prev = prevSnapshot.players[key];
-        if (!curr) continue;
+        if (!curr || !prev) continue;
 
-        if (prev) {
-          const diffScore = Number((curr.score - prev.score).toFixed(4));
-          const diffExpPoints = Number((diffScore * 100).toFixed(2));
-          const rankDiff = prev.raceRank - curr.raceRank;
+        const diffScore = Number((curr.score - prev.score).toFixed(4));
+        const diffExpPoints = Number((diffScore * 100).toFixed(2));
 
-          if (curr.totalLevel > prev.totalLevel) {
-            levelUpMembers.push(`🎉 **${curr.name}** subió a **Nivel ${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%)!`);
-          }
+        if (curr.totalLevel > prev.totalLevel) {
+          levelUpMembers.push(`🎉 **${curr.name}** subió a **Nivel ${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%)!`);
+        }
 
-          if (diffExpPoints <= 0.001 && curr.totalLevel < config.targetLevel) {
-            stagnantNames.push(curr.name);
-            stagnantMembers.push(`⚠️ **${curr.name}** ganó \`0.00%\` en este corte (Lvl ${curr.totalLevel} - ${curr.masterExp.toFixed(2)}%). ¡Verificar spot/DC!`);
-          }
-
-          const sign = diffExpPoints > 0 ? `+${diffExpPoints.toFixed(2)}%` : `${diffExpPoints.toFixed(2)}%`;
-          const rankBadge = rankDiff > 0 ? `(🔼+${rankDiff})` : rankDiff < 0 ? `(🔽${rankDiff})` : `(=)`;
-          partyLines.push(`• **#${curr.raceRank} ${curr.name}**: Lvl **${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%) — \`${sign}\` ${rankBadge}`);
-        } else {
-          partyLines.push(`• **#${curr.raceRank} ${curr.name}**: Lvl **${curr.totalLevel}** (${curr.masterExp.toFixed(2)}%)`);
+        if (diffExpPoints <= 0.001 && curr.totalLevel < config.targetLevel) {
+          stagnantNames.push(curr.name);
+          stagnantMembers.push(`⚠️ **${curr.name}** ganó \`0.00%\` en este corte (Lvl ${curr.totalLevel} - ${curr.masterExp.toFixed(2)}%). ¡Verificar spot/DC!`);
         }
       }
 
@@ -413,36 +478,6 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
       if (config.notifyOnLevelUp && levelUpMembers.length > 0) alerts.push(...levelUpMembers);
       if (config.notifyOnStagnant && stagnantMembers.length > 0) alerts.push(...stagnantMembers);
       if (config.notifyOnOvertake && overtakeAlerts.length > 0) alerts.push(...overtakeAlerts);
-
-      if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
-        const autoDiscordPayload = {
-          username: 'MU Race Command Center',
-          embeds: [
-            {
-              title: `⚔️ Nuevo Corte Mu The Matrix — Carrera Lvl ${config.targetLevel} (${detectedWebUpdate || 'En Vivo'})`,
-              color: alerts.length > 0 ? 0xf59e0b : 0x10b981,
-              description: partyLines.join('\n') || 'Sin datos de la party.',
-              fields: alerts.length > 0 ? [
-                {
-                  name: '🔔 Alertas Tácticas de Party',
-                  value: alerts.slice(0, 10).join('\n')
-                }
-              ] : [],
-              footer: {
-                text: `Mu Race Command Center • Top 100 • Meta: Nivel ${config.targetLevel}`
-              },
-              timestamp: nowIso
-            }
-          ]
-        };
-        const dRes = await sendDiscordWebhook(config.discordWebhookUrl, autoDiscordPayload);
-        if (dRes.cloudflare1015) {
-          broadcastSSE('discord_relay', {
-            url: config.discordWebhookUrl,
-            payload: autoDiscordPayload
-          });
-        }
-      }
     }
 
     if (shouldAppendSnap) {
@@ -463,12 +498,29 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
 
   saveHistory(history);
 
-  // If REMOTE_SYNC_URL is configured (e.g. local PC pushing to Render), sync automatically!
+  const dashboardState = buildDashboardData();
+
+  // Send ONLY the full Tactical Report (with Top 20) once per new web cut
+  const cutId = detectedWebUpdate || nowIso;
+  if (!isFirstSnapshot && (webUpdateChanged || trackedDataChanged) && lastNotifiedCut !== cutId) {
+    lastNotifiedCut = cutId;
+    if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
+      const autoDiscordPayload = buildTacticalDiscordPayload(dashboardState, config, alerts);
+      const dRes = await sendDiscordWebhook(config.discordWebhookUrl, autoDiscordPayload);
+      if (dRes.cloudflare1015) {
+        broadcastSSE('discord_relay', {
+          url: config.discordWebhookUrl,
+          payload: autoDiscordPayload
+        });
+      }
+    }
+  }
+
+  // If REMOTE_SYNC_URL is configured, sync data to Render
   if (REMOTE_SYNC_URL && !IS_RENDER && fetchSource !== 'remote-ingest') {
     pushToRemoteRender(trimmedPlayers, detectedWebUpdate).catch(() => {});
   }
 
-  const dashboardState = buildDashboardData();
   broadcastSSE('update', {
     webUpdateChanged,
     stagnantNames,
@@ -975,45 +1027,9 @@ const server = http.createServer(async (req, res) => {
         const webhookUrl = config.discordWebhookUrl;
         const dash = buildDashboardData();
 
-        const avgScore = dash.partyMembers.reduce((acc, m) => acc + (m.score || 0), 0) / Math.max(1, dash.partyMembers.length);
-        const avgLvl = Math.floor(avgScore);
-        const avgExp = ((avgScore - avgLvl) * 100).toFixed(2);
-
-        const partyLines = dash.partyMembers.map(p => {
-          const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : '';
-          const missing = (100 - (p.masterExp || 0)).toFixed(2);
-          return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta} *(Falta \`${missing}%\` p/ ${p.totalLevel + 1})*`;
-        });
-
-        const topRivals = dash.competitors.slice(0, 5).map(p =>
-          `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%**`
-        );
-
         lastDiscordTestAt = now;
-        const result = await sendDiscordWebhook(webhookUrl, {
-          username: 'MU Race Command Center',
-          embeds: [
-            {
-              title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel ${config.targetLevel}`,
-              color: 0x10b981,
-              description: `Corte Oficial Web: **\`${dash.meta.lastWebUpdate || 'En Vivo'}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**`,
-              fields: [
-                {
-                  name: '🛡️ Mi Party (Top 9 Servidor)',
-                  value: partyLines.join('\n') || 'Sin datos'
-                },
-                {
-                  name: '⚔️ Rivales Directos Cercanos',
-                  value: topRivals.join('\n') || 'Sin datos'
-                }
-              ],
-              footer: {
-                text: 'Mu Race Command Center • Top 100 Tracker'
-              },
-              timestamp: new Date().toISOString()
-            }
-          ]
-        });
+        const payload = buildTacticalDiscordPayload(dash, config, []);
+        const result = await sendDiscordWebhook(webhookUrl, payload);
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(result));
