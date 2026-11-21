@@ -569,7 +569,7 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
 
   // Send ONLY the full Tactical Report (with Top 20) once per new web cut
   const cutId = detectedWebUpdate || nowIso;
-  if (!isFirstSnapshot && (webUpdateChanged || trackedDataChanged) && lastNotifiedCut !== cutId) {
+  if (!isFirstSnapshot && (webUpdateChanged || trackedDataChanged) && lastNotifiedCut !== cutId && history.lastDiscordNotifiedCut !== cutId) {
     lastNotifiedCut = cutId;
     if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
       const autoDiscordPayload = buildTacticalDiscordPayload(dashboardState, config, alerts);
