@@ -526,9 +526,9 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
 
   const dashboardState = buildDashboardData();
 
-  // Send ONLY the full Tactical Report (with Top 20) once per new web cut
+  // Send ONLY the full Tactical Report (with Top 20) once per new web cut (skip if remote-ingest handles Discord directly)
   const cutId = detectedWebUpdate || nowIso;
-  if (!isFirstSnapshot && (webUpdateChanged || trackedDataChanged) && lastNotifiedCut !== cutId) {
+  if (!isFirstSnapshot && (webUpdateChanged || trackedDataChanged) && lastNotifiedCut !== cutId && fetchSource !== 'remote-ingest') {
     lastNotifiedCut = cutId;
     if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
       const autoDiscordPayload = buildTacticalDiscordPayload(dashboardState, config, alerts);

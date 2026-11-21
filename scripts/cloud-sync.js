@@ -134,9 +134,82 @@ async function run() {
 
   const ingestData = await ingestRes.json();
   console.log('Render ingest response:', ingestRes.status, ingestData.ok);
+
+  // If Render's shared IP hit Discord Cloudflare 1015, send the Tactical Report directly from this worker!
+  if (ingestData && ingestData.state && DISCORD_WEBHOOK_URL) {
+    const dash = ingestData.state;
+    const alerts = (ingestData.outcome && ingestData.outcome.alerts) || [];
+    const avgScore = dash.partyMembers.reduce((acc, m) => acc + (m.score || 0), 0) / Math.max(1, dash.partyMembers.length);
+    const avgLvl = Math.floor(avgScore);
+    const avgExp = ((avgScore - avgLvl) * 100).toFixed(2);
+
+    const partyLines = dash.partyMembers.map(p => {
+      const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : `(\`0.00%\`)`;
+      const missing = (100 - (p.masterExp || 0)).toFixed(2);
+      return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta} *(Falta \`${missing}%\` p/ ${p.totalLevel + 1})*`;
+    });
+
+    const topRivals = dash.competitors.slice(0, 5).map(p => {
+      const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : '';
+      return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}`;
+    });
+
+    const top20 = (dash.leaderboard || []).slice(0, 20);
+    const tableRows = top20.map(p => {
+      const tag = p.isParty ? '🛡️' : (p.isRival ? '⚔️' : '  ');
+      const rk = `#${p.raceRank}`.padEnd(3, ' ');
+      const nm = (p.name || '').slice(0, 12).padEnd(12, ' ');
+      const lv = String(p.totalLevel);
+      const ex = `${(p.masterExp || 0).toFixed(2)}%`.padStart(6, ' ');
+      const dl = p.lastDeltaExp > 0 ? `+${p.lastDeltaExp.toFixed(2)}%` : ' 0.00%';
+      return `${tag}${rk} ${nm} | ${lv} | ${ex} | ${dl}`;
+    });
+
+    const top20Block = '```text\n' +
+      '   POS PERSONAJE    | LVL  |  EXP % | CORTE\n' +
+      '---------------------------------------------\n' +
+      tableRows.join('\n') +
+      '\n```';
+
+    const fields = [
+      { name: '🛡️ Mi Party (5 Integrantes)', value: partyLines.join('\n') || 'Sin datos' },
+      { name: '⚔️ Rivales Directos Cercanos', value: topRivals.join('\n') || 'Sin datos' },
+      { name: '🏆 Tabla Top 20 de la Carrera (🛡️=Party | ⚔️=Rival)', value: top20Block }
+    ];
+
+    if (alerts.length > 0) {
+      fields.push({ name: '🔔 Alertas Tácticas del Corte', value: alerts.slice(0, 8).join('\n') });
+    }
+
+    const discordRes = await fetch(DISCORD_WEBHOOK_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'MU Race Command Center',
+        embeds: [{
+          title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel 1800`,
+          color: alerts.length > 0 ? 0xf59e0b : 0x10b981,
+          description: `Corte Oficial Web: **\`${officialCut}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**`,
+          fields,
+          footer: { text: 'Mu Race Command Center • Auto-Sync Activo' },
+          timestamp: new Date().toISOString()
+        }]
+      })
+    });
+    console.log('Direct Discord notification sent from sync worker:', discordRes.status);
+  }
 }
 
-run().catch(err => {
-  console.error('Sync script error:', err);
-  process.exit(0);
-});
+const isWatchMode = process.argv.includes('--watch');
+if (isWatchMode) {
+  console.log('🔄 Auto-Sync Daemon started (checking official MTM cut every 2 minutes)...');
+  run().catch(console.error);
+  setInterval(() => {
+    run().catch(console.error);
+  }, 120000);
+} else {
+  run().catch(err => {
+    console.error('Sync script error:', err);
+    process.exit(0);
+  });
+}
