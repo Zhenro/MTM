@@ -233,7 +233,7 @@ function parseClassHtml(html, category) {
 
 async function sendDiscordWebhook(webhookUrl, payload) {
   if (!webhookUrl || !webhookUrl.startsWith('https://')) {
-    return { ok: false, reason: 'No valid Discord Webhook URL configured' };
+    return { ok: false, reason: 'No valid Discord Webhook URL configured', payload };
   }
   return new Promise((resolve) => {
     try {
@@ -254,10 +254,11 @@ async function sendDiscordWebhook(webhookUrl, payload) {
         res.on('data', d => resp += d);
         res.on('end', () => {
           const isOk = res.statusCode >= 200 && res.statusCode < 300;
+          const is1015 = !isOk && res.statusCode === 429 && resp.includes('1015');
           let reason = undefined;
           if (!isOk) {
-            if (res.statusCode === 429 && resp.includes('1015')) {
-              reason = 'IP compartida de Render limitada temporalmente por Cloudflare/Discord (Error 1015)';
+            if (is1015) {
+              reason = 'Render Shared IP blocked by Cloudflare 1015';
             } else {
               reason = `HTTP ${res.statusCode}: ${resp.slice(0, 120)}`;
             }
@@ -265,6 +266,9 @@ async function sendDiscordWebhook(webhookUrl, payload) {
           resolve({
             ok: isOk,
             status: res.statusCode,
+            cloudflare1015: is1015,
+            fallbackUrl: is1015 ? webhookUrl : undefined,
+            fallbackPayload: is1015 ? payload : undefined,
             reason,
             resp
           });
@@ -274,7 +278,7 @@ async function sendDiscordWebhook(webhookUrl, payload) {
       req.write(body);
       req.end();
     } catch (err) {
-      resolve({ ok: false, reason: err.message });
+      resolve({ ok: false, reason: err.message }));
     }
   });
 }
@@ -390,7 +394,7 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
       if (config.notifyOnOvertake && overtakeAlerts.length > 0) alerts.push(...overtakeAlerts);
 
       if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
-        await sendDiscordWebhook(config.discordWebhookUrl, {
+        const autoDiscordPayload = {
           username: 'MU Race Command Center',
           embeds: [
             {
@@ -409,7 +413,14 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
               timestamp: nowIso
             }
           ]
-        });
+        };
+        const dRes = await sendDiscordWebhook(config.discordWebhookUrl, autoDiscordPayload);
+        if (dRes.cloudflare1015) {
+          broadcastSSE('discord_relay', {
+            url: config.discordWebhookUrl,
+            payload: autoDiscordPayload
+          });
+        }
       }
     }
 

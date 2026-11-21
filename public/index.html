@@ -362,6 +362,18 @@
             }
           } catch (err) {}
         });
+        es.addEventListener('discord_relay', async (ev) => {
+          try {
+            const data = JSON.parse(ev.data);
+            if (data.url && data.payload) {
+              await fetch(data.url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data.payload)
+              });
+            }
+          } catch (err) {}
+        });
       } catch (e) {}
     }
 
@@ -398,9 +410,21 @@
         const data = await res.json();
         if (data.ok) {
           showToast('✅ ¡Reporte enviado al canal de Discord de la Party con éxito!');
-        } else {
-          showToast(`⚠️ Discord: ${data.reason || 'Error al enviar'}`);
+          return;
         }
+        // Automatic browser relay fallback when Render's shared outbound IP hits Cloudflare 1015
+        if (data.cloudflare1015 && data.fallbackUrl && data.fallbackPayload) {
+          const directRes = await fetch(data.fallbackUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data.fallbackPayload)
+          });
+          if (directRes.ok || directRes.status === 204) {
+            showToast('✅ ¡Reporte enviado a Discord con éxito (vía Direct Browser Relay)!');
+            return;
+          }
+        }
+        showToast(`⚠️ Discord: ${data.reason || 'Error al enviar'}`);
       } catch (e) {
         showToast('❌ Error de red al enviar a Discord');
       }
