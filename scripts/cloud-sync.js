@@ -217,17 +217,17 @@ async function run() {
     const tableRows = top20.map(p => {
       const tag = p.isParty ? '🛡️' : (p.isRival ? '⚔️' : '  ');
       const rk = `#${p.raceRank}`.padEnd(3, ' ');
-      const nm = (p.name || '').slice(0, 11).padEnd(11, ' ');
+      const nm = (p.name || '').slice(0, 10).padEnd(10, ' ');
       const lv = String(p.totalLevel);
       const ex = `${(p.masterExp || 0).toFixed(2)}%`.padStart(6, ' ');
       const dl = p.lastDeltaExp > 0 ? `+${p.lastDeltaExp.toFixed(2)}%` : ' 0.00%';
-      const bolCol = p.activeBol ? `💠${p.activeBol.tier}` : '  -  ';
-      return `${tag}${rk} ${nm} | ${lv} | ${ex} | ${dl} | ${bolCol}`;
+      const bolCol = p.activeBol ? `💠${p.activeBol.tier}` : ' -  ';
+      return `${tag}${rk} ${nm}|${lv}|${ex}|${dl}|${bolCol}`;
     });
 
     const top20Block = '```text\n' +
-      '   POS PERSONAJE   | LVL  |  EXP % | CORTE  | BOL\n' +
-      '---------------------------------------------------\n' +
+      '   #  PERSONAJE |LVL | EXP% |CORTE |BOL\n' +
+      '----------------------------------------\n' +
       tableRows.join('\n') +
       '\n```';
 
