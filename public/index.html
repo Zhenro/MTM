@@ -520,22 +520,27 @@
                 <span class="text-[11px] text-slate-400 mono">Top #${m.classRank} ${m.category}</span>
               </div>
 
-              <div class="flex items-baseline justify-between">
-                <a href="${m.profileUrl || '#'}" target="_blank" class="text-lg font-extrabold text-white hover:text-emerald-400 transition truncate">
-                  ${m.name}
-                </a>
-                <span class="text-xs text-emerald-400 font-semibold">${m.className}</span>
+              <div class="mb-2">
+                <div class="flex items-center justify-between gap-2">
+                  <a href="${m.profileUrl || '#'}" target="_blank" class="text-lg font-extrabold text-white hover:text-emerald-400 transition">
+                    ${m.name}
+                  </a>
+                </div>
+                <div class="text-xs text-emerald-400 font-semibold mt-0.5">${m.className}</div>
               </div>
 
               <!-- Big Level & Exp readout -->
-              <div class="mt-3 p-3 rounded-xl bg-slate-900/90 border border-slate-800">
+              <div class="mt-2 p-3 rounded-xl bg-slate-900/90 border border-slate-800">
                 <div class="flex items-baseline justify-between">
-                  <span class="text-xs text-slate-400">NIVEL TOTAL</span>
-                  <span class="text-2xl font-extrabold text-white mono">${m.totalLevel} <span class="text-xs font-normal text-slate-500">/ ${target}</span></span>
+                  <span class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Nivel Total</span>
+                  <div class="mono">
+                    <span class="text-2xl font-extrabold text-white">${m.totalLevel}</span>
+                    <span class="text-xs font-normal text-slate-500">/ ${target}</span>
+                  </div>
                 </div>
-                <div class="text-[11px] text-slate-400 mono mt-0.5 flex justify-between">
-                  <span>${m.level} + ${m.masterLevel}</span>
-                  <span class="text-indigo-300">${etaNextHtml}</span>
+                <div class="flex items-center justify-between text-[11px] mono mt-1 pt-1 border-t border-slate-800/80">
+                  <span class="text-slate-400">${m.level} + ${m.masterLevel}</span>
+                  <span class="text-indigo-300 font-medium">${etaNextHtml}</span>
                 </div>
 
                 <!-- Current Level Master EXP Bar -->

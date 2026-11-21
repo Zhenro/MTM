@@ -244,17 +244,31 @@ async function sendDiscordWebhook(webhookUrl, payload) {
         path: urlObj.pathname + urlObj.search,
         method: 'POST',
         headers: {
+          'User-Agent': 'DiscordBot (https://github.com/Zhenro/MTM, 2.5.0)',
+          'Accept': 'application/json',
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(body)
         }
       }, (res) => {
         let resp = '';
         res.on('data', d => resp += d);
-        res.on('end', () => resolve({
-          ok: res.statusCode >= 200 && res.statusCode < 300,
-          status: res.statusCode,
-          resp
-        }));
+        res.on('end', () => {
+          const isOk = res.statusCode >= 200 && res.statusCode < 300;
+          let reason = undefined;
+          if (!isOk) {
+            if (res.statusCode === 429 && resp.includes('1015')) {
+              reason = 'IP compartida de Render limitada temporalmente por Cloudflare/Discord (Error 1015)';
+            } else {
+              reason = `HTTP ${res.statusCode}: ${resp.slice(0, 120)}`;
+            }
+          }
+          resolve({
+            ok: isOk,
+            status: res.statusCode,
+            reason,
+            resp
+          });
+        });
       });
       req.on('error', (err) => resolve({ ok: false, reason: err.message }));
       req.write(body);
