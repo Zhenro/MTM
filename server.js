@@ -373,12 +373,12 @@ function buildClassRankingsEmbeds(dash) {
     });
   }
 
-  // Split 16 class fields into chunks of 8 fields per embed so each embed stays under Discord's 6000-char limit
+  // Split 16 class fields into chunks of 4 fields per embed (~2100 chars each, well below Discord's 6000-char embed limit)
   const embeds = [];
-  for (let i = 0; i < allFields.length; i += 8) {
-    const chunk = allFields.slice(i, i + 8);
-    const partNum = Math.floor(i / 8) + 1;
-    const totalParts = Math.ceil(allFields.length / 8);
+  for (let i = 0; i < allFields.length; i += 4) {
+    const chunk = allFields.slice(i, i + 4);
+    const partNum = Math.floor(i / 4) + 1;
+    const totalParts = Math.ceil(allFields.length / 4);
     embeds.push({
       title: `⚔️ Ranking por Raza — Top 10 de cada Clase (Parte ${partNum}/${totalParts})`,
       color: 0x6366f1,

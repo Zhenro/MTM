@@ -314,11 +314,11 @@ async function run() {
         '\n```';
       classFields.push({ name: `${cm.title} (Top ${list.length})`, value: block });
     }
-    for (let i = 0; i < classFields.length; i += 8) {
+    for (let i = 0; i < classFields.length; i += 4) {
       await new Promise(r => setTimeout(r, 450));
-      const chunk = classFields.slice(i, i + 8);
-      const partNum = Math.floor(i / 8) + 1;
-      const totalParts = Math.ceil(classFields.length / 8);
+      const chunk = classFields.slice(i, i + 4);
+      const partNum = Math.floor(i / 4) + 1;
+      const totalParts = Math.ceil(classFields.length / 4);
       await fetch(DISCORD_WEBHOOK_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
