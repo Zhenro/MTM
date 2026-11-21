@@ -643,21 +643,19 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
 
   const dashboardState = buildDashboardData();
 
-  // Send ONLY the full Tactical Report (with Top 20 + 16 Class Top 10 embeds) once per new web cut
+  // Send ONLY the full Tactical Report (with Top 20) once per new web cut.
+  // NOTE: When fetchSource === 'remote-ingest', cloud-sync.js handles sending the single Discord report directly,
+  // so we do NOT broadcastSSE('discord_relay') nor send from Render during remote-ingest to guarantee ZERO duplicate messages!
   const cutId = detectedWebUpdate || nowIso;
   if (!isFirstSnapshot && (webUpdateChanged || trackedDataChanged) && lastNotifiedCut !== cutId && history.lastDiscordNotifiedCut !== cutId) {
     lastNotifiedCut = cutId;
-    if (config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
+    history.lastDiscordNotifiedCut = cutId;
+    saveHistory(history);
+
+    if (fetchSource !== 'remote-ingest' && config.discordWebhookUrl && (config.notifyOnUpdate || alerts.length > 0)) {
       const dRes = await sendFullTacticalDiscordReport(config.discordWebhookUrl, dashboardState, config, alerts);
-      history.lastDiscordNotifiedCut = cutId;
       history.lastDiscordDirectOk = Boolean(dRes.ok);
       saveHistory(history);
-      if (dRes.cloudflare1015) {
-        broadcastSSE('discord_relay', {
-          url: config.discordWebhookUrl,
-          payloads: dRes.fallbackPayloads
-        });
-      }
     }
   }
 

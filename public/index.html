@@ -340,22 +340,6 @@
             }
           } catch (err) {}
         });
-        es.addEventListener('discord_relay', async (ev) => {
-          try {
-            const data = JSON.parse(ev.data);
-            const payloads = data.payloads || (data.payload ? [data.payload] : []);
-            if (data.url && payloads.length > 0) {
-              for (const pl of payloads) {
-                await fetch(data.url, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(pl)
-                });
-                await new Promise(r => setTimeout(r, 450));
-              }
-            }
-          } catch (err) {}
-        });
       } catch (e) {}
     }
 

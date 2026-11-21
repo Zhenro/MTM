@@ -7,6 +7,7 @@ const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
 const DEFAULT_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3MzQ5MjQxODE1MjYzMjQyMC9mTGFVdHdfQmo3aHhaU0Y1cTUxUHlRN0FmOHlVN1AzWjZ5aGxXMFUwN3phOF9VWWZzSlZYNDctcWs1YkwyZ2N1YnVRRw==';
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || Buffer.from(DEFAULT_WEBHOOK_B64, 'base64').toString('utf8');
 const LOCAL_HISTORY_FILE = path.join(__dirname, '..', 'data', 'history.json');
+let lastSentDiscordCut = null;
 
 const CLASSES = [
   'elf', 'alchemist', 'lord', 'rune', 'gladiator', 'crusader', 'knight',
@@ -155,10 +156,15 @@ async function run() {
   console.log('Render ingest response:', ingestRes.status, ingestData.ok);
 
   // Persist snapshot locally in data/history.json AND merge any missing snapshots from Render's /api/history-backup
+  let alreadyNotifiedLocally = (lastSentDiscordCut === officialCut);
   try {
     let localHist = fs.existsSync(LOCAL_HISTORY_FILE)
       ? JSON.parse(fs.readFileSync(LOCAL_HISTORY_FILE, 'utf8'))
       : { snapshots: [], latestPlayers: [] };
+
+    if (localHist.lastDiscordNotifiedCut === officialCut) {
+      alreadyNotifiedLocally = true;
+    }
 
     try {
       const backupRes = await fetch(`${REMOTE_SYNC_URL}/api/history-backup`);
@@ -190,13 +196,15 @@ async function run() {
     }
     localHist.latestPlayers = top100AndClasses;
     localHist.lastWebUpdate = officialCut;
+    localHist.lastDiscordNotifiedCut = officialCut;
     localHist.lastFetchAt = new Date().toISOString();
     fs.writeFileSync(LOCAL_HISTORY_FILE, JSON.stringify(localHist, null, 2));
   } catch (e) {}
 
-  // Only send from this worker if Render's shared IP did NOT already deliver the Discord message!
+  // Only send from this worker if neither Render nor a previous cycle already notified this cut!
   const alreadySentByRender = Boolean(ingestData && ingestData.outcome && ingestData.outcome.discordSentByServer);
-  if (!alreadySentByRender && ingestData && ingestData.state && DISCORD_WEBHOOK_URL) {
+  if (!alreadySentByRender && !alreadyNotifiedLocally && ingestData && ingestData.state && DISCORD_WEBHOOK_URL) {
+    lastSentDiscordCut = officialCut;
     const dash = ingestData.state;
     const alerts = (ingestData.outcome && ingestData.outcome.alerts) || [];
     const avgScore = dash.partyMembers.reduce((acc, m) => acc + (m.score || 0), 0) / Math.max(1, dash.partyMembers.length);
