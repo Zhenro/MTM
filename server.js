@@ -327,16 +327,14 @@ function buildTacticalDiscordPayload(dash, config, alerts = []) {
 
   const partyLines = dash.partyMembers.map(p => {
     const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : `(\`0.00%\`)`;
-    const missing = (100 - (p.masterExp || 0)).toFixed(2);
-    const bolTag = p.activeBol ? ` **[${p.activeBol.label}]**` : '';
-    return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta}${bolTag} *(Falta \`${missing}%\`)*`;
+    const bolTag = p.activeBol ? ` **[💠 BOL ${p.activeBol.tier}]**` : '';
+    return `• **#${p.raceRank} ${p.name}** — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta}${bolTag}`;
   });
 
   const topRivals = dash.competitors.slice(0, 5).map(p => {
-    const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : '';
-    const bolTag = p.activeBol ? ` **[${p.activeBol.label}]**` : '';
-    const histTag = p.bolsUsedCount > 0 ? ` *(Bols usados: ${p.bolsUsedCount})*` : '';
-    return `• **#${p.raceRank} ${p.name}** (${p.className}) — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}${bolTag}${histTag}`;
+    const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : `(\`0.00%\`)`;
+    const bolTag = p.activeBol ? ` **[💠 BOL ${p.activeBol.tier}]**` : '';
+    return `• **#${p.raceRank} ${p.name}** — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}${bolTag}`;
   });
 
   let intelSummary = '';
