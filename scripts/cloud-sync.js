@@ -41,6 +41,14 @@ function parseClassHtml(html, category) {
       profileUrl: match[2].trim()
     });
   }
+  players.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.gReset !== a.gReset) return b.gReset - a.gReset;
+    return b.reset - a.reset;
+  });
+  players.forEach((p, idx) => {
+    p.classRank = idx + 1;
+  });
   return { players, webUpdateTime };
 }
 

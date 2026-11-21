@@ -236,6 +236,7 @@ function parseClassHtml(html, category) {
       name,
       className,
       category,
+      webClassRank: classRank,
       classRank,
       level,
       masterLevel,
@@ -248,6 +249,16 @@ function parseClassHtml(html, category) {
       profileUrl
     });
   }
+
+  // Recalculate true Race Class Rank ordered by Score (TotalLevel + MasterExp%), not by the website's Grand Resets!
+  players.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.gReset !== a.gReset) return b.gReset - a.gReset;
+    return b.reset - a.reset;
+  });
+  players.forEach((p, idx) => {
+    p.classRank = idx + 1;
+  });
 
   return { players, webUpdateTime };
 }
@@ -419,6 +430,14 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
     if (b.score !== a.score) return b.score - a.score;
     if (b.gReset !== a.gReset) return b.gReset - a.gReset;
     return b.reset - a.reset;
+  });
+
+  // Ensure classRank reflects true Race position within each class category (by Score, not Grand Reset)
+  const classRankCounters = {};
+  combinedPlayers.forEach((p) => {
+    const cat = p.category || '-';
+    classRankCounters[cat] = (classRankCounters[cat] || 0) + 1;
+    p.classRank = classRankCounters[cat];
   });
 
   // Strictly keep Top 100
@@ -761,11 +780,15 @@ function buildDashboardData() {
     }));
   }
 
+  const classCounters = {};
   const enrichedPlayers = rawPlayers.map((p, idx) => {
     const key = p.name.toLowerCase();
     const isParty = partySet.has(key);
     const isRival = rivalSet.has(key);
     const raceRank = p.raceRank || (idx + 1);
+    const cat = p.category || '-';
+    classCounters[cat] = (classCounters[cat] || 0) + 1;
+    const trueClassRank = classCounters[cat];
 
     const prevData = prevSnap && prevSnap.players ? prevSnap.players[key] : null;
     const firstData = firstSnap && firstSnap.players ? firstSnap.players[key] : null;
@@ -805,6 +828,7 @@ function buildDashboardData() {
     return {
       ...p,
       raceRank,
+      classRank: trueClassRank,
       isParty,
       isRival,
       lastDeltaExp,
