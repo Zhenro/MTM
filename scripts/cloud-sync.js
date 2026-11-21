@@ -255,9 +255,6 @@ async function run() {
         embeds: [{
           title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel 1800`,
           color: alerts.length > 0 ? 0xf59e0b : 0x10b981,
-          thumbnail: {
-            url: 'https://mtm-g18b.onrender.com/bol.png'
-          },
           description: `Corte Oficial Web: **\`${officialCut}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**${intelSummary}`,
           fields,
           footer: { text: 'Mu Race Command Center • Auto-Sync Activo' },

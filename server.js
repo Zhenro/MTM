@@ -398,9 +398,6 @@ function buildTacticalDiscordPayload(dash, config, alerts = []) {
       {
         title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel ${config.targetLevel}`,
         color: alerts && alerts.length > 0 ? 0xf59e0b : 0x10b981,
-        thumbnail: {
-          url: 'https://mtm-g18b.onrender.com/bol.png'
-        },
         description: `Corte Oficial Web: **\`${dash.meta.lastWebUpdate || 'En Vivo'}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**${intelSummary}`,
         fields,
         footer: {
@@ -826,11 +823,13 @@ function classifyBolFromRatio(ratio, deltaExp, gapHours = 1.0) {
 }
 
 function computeGroupBaselineDelta(deltas) {
-  const positive = deltas.filter(d => typeof d === 'number' && d > 0.05).sort((a, b) => a - b);
-  if (positive.length === 0) return null;
-  if (positive.length === 1) return positive[0];
-  // Average of the lowest 2 active members represents the unboosted Party Base (Lureo base)
-  return Number(((positive[0] + positive[1]) / 2).toFixed(2));
+  // Ignore abnormally low deltas (< 1.5% in a ~1h cut, e.g. AFK/DC member) when computing party lureo base
+  const active = deltas.filter(d => typeof d === 'number' && d >= 1.5).sort((a, b) => a - b);
+  const pool = active.length > 0 ? active : deltas.filter(d => typeof d === 'number' && d > 0.05).sort((a, b) => a - b);
+  if (pool.length === 0) return null;
+  if (pool.length === 1) return pool[0];
+  // Average of the lowest 2 active farming members represents the unboosted Party Base (Lureo base)
+  return Number(((pool[0] + pool[1]) / 2).toFixed(2));
 }
 
 function buildDashboardData() {
