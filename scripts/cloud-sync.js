@@ -146,29 +146,44 @@ async function run() {
   const ingestData = await ingestRes.json();
   console.log('Render ingest response:', ingestRes.status, ingestData.ok);
 
-  // Persist snapshot locally in data/history.json so git pushes never revert Render to old cuts
+  // Persist snapshot locally in data/history.json AND merge any missing snapshots from Render's /api/history-backup
   try {
-    if (fs.existsSync(LOCAL_HISTORY_FILE)) {
-      const localHist = JSON.parse(fs.readFileSync(LOCAL_HISTORY_FILE, 'utf8'));
-      const compact = {};
-      top100.forEach(p => {
-        compact[p.name.toLowerCase()] = {
-          name: p.name, totalLevel: p.totalLevel, masterLevel: p.masterLevel,
-          masterExp: p.masterExp, score: p.score, raceRank: p.raceRank
-        };
-      });
-      if (!localHist.snapshots.some(s => s.webUpdateTime === officialCut)) {
-        localHist.snapshots.push({
-          timestamp: new Date().toISOString(),
-          webUpdateTime: officialCut,
-          players: compact
-        });
+    let localHist = fs.existsSync(LOCAL_HISTORY_FILE)
+      ? JSON.parse(fs.readFileSync(LOCAL_HISTORY_FILE, 'utf8'))
+      : { snapshots: [], latestPlayers: [] };
+
+    try {
+      const backupRes = await fetch(`${REMOTE_SYNC_URL}/api/history-backup`);
+      if (backupRes.ok) {
+        const remoteHist = await backupRes.json();
+        if (Array.isArray(remoteHist.snapshots)) {
+          for (const rs of remoteHist.snapshots) {
+            if (rs.webUpdateTime && !localHist.snapshots.some(ls => ls.webUpdateTime === rs.webUpdateTime)) {
+              localHist.snapshots.push(rs);
+            }
+          }
+        }
       }
-      localHist.latestPlayers = top100;
-      localHist.lastWebUpdate = officialCut;
-      localHist.lastFetchAt = new Date().toISOString();
-      fs.writeFileSync(LOCAL_HISTORY_FILE, JSON.stringify(localHist, null, 2));
+    } catch (e) {}
+
+    const compact = {};
+    top100.forEach(p => {
+      compact[p.name.toLowerCase()] = {
+        name: p.name, totalLevel: p.totalLevel, masterLevel: p.masterLevel,
+        masterExp: p.masterExp, score: p.score, raceRank: p.raceRank
+      };
+    });
+    if (!localHist.snapshots.some(s => s.webUpdateTime === officialCut)) {
+      localHist.snapshots.push({
+        timestamp: new Date().toISOString(),
+        webUpdateTime: officialCut,
+        players: compact
+      });
     }
+    localHist.latestPlayers = top100;
+    localHist.lastWebUpdate = officialCut;
+    localHist.lastFetchAt = new Date().toISOString();
+    fs.writeFileSync(LOCAL_HISTORY_FILE, JSON.stringify(localHist, null, 2));
   } catch (e) {}
 
   // If Render's shared IP hit Discord Cloudflare 1015, send the Tactical Report directly from this worker!

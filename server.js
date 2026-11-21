@@ -754,13 +754,30 @@ async function scrapeAllRankings(forceFull = false) {
   }
 }
 
+function parseWebCutDate(webUpdateTimeStr, fallbackIso) {
+  // Parses "21/11/2026, 11:35" -> Date object
+  if (typeof webUpdateTimeStr === 'string') {
+    const m = webUpdateTimeStr.match(/(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s*(\d{1,2}):(\d{2})/);
+    if (m) {
+      return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]), Number(m[4]), Number(m[5]), 0);
+    }
+  }
+  return fallbackIso ? new Date(fallbackIso) : null;
+}
+
+function getCutGapHours(snapA, snapB) {
+  if (!snapA || !snapB) return 1.0;
+  const dA = parseWebCutDate(snapA.webUpdateTime, snapA.timestamp);
+  const dB = parseWebCutDate(snapB.webUpdateTime, snapB.timestamp);
+  if (!dA || !dB) return 1.0;
+  return Math.max(0.2, Math.abs(dB - dA) / 3600000);
+}
+
 // Calibrated for Mu The Matrix Additive EXP System (Seal/Pet/Party/Event Base ~350-450% EXP)
-// where a 30-min or 60-min Bol of +50%, +100%, or +200% translates to:
-// - Bol 50%:  +8% to +17% net gain over unboosted party baseline
-// - Bol 100%: +18% to +33% net gain over unboosted party baseline
-// - Bol 200%: +34%+ net gain over unboosted party baseline
-function classifyBolFromRatio(ratio, deltaExp) {
-  if (!deltaExp || deltaExp <= 0.05 || !ratio || ratio < 1.08) {
+// IMPORTANT: Only evaluates single hourly cuts (gap <= 2.2 hours, deltaExp <= 12%).
+// Multi-hour overnight jumps (e.g. 22:35 -> 08:20) are ignored for Bol detection!
+function classifyBolFromRatio(ratio, deltaExp, gapHours = 1.0) {
+  if (!deltaExp || deltaExp <= 0.05 || deltaExp > 12.0 || gapHours > 2.2 || !ratio || ratio < 1.09) {
     return null;
   }
   const boostPct = Math.round((ratio - 1) * 100);
@@ -778,7 +795,7 @@ function classifyBolFromRatio(ratio, deltaExp) {
     return {
       tier: '100%',
       label: `🔥 BOL 100% (+${boostPct}%)`,
-      shortLabel: `BOL 100% (+${boostPct}%)`,
+      shortLabel: `BOL 200/100% (+${boostPct}%)`,
       color: 'amber',
       boostPct,
       ratio: Number(ratio.toFixed(2))
@@ -809,16 +826,30 @@ function buildDashboardData() {
   const rivalSet = new Set(config.rivals.map(n => n.toLowerCase()));
 
   const snapshots = history.snapshots || [];
-  const prevSnap = snapshots.length >= 2 ? snapshots[snapshots.length - 2] : (snapshots[0] || null);
-  const firstSnap = snapshots.length >= 1 ? snapshots[0] : null;
-  const latestSnap = snapshots.length >= 1 ? snapshots[snapshots.length - 1] : null;
 
-  const hoursSinceFirst = (firstSnap && latestSnap && latestSnap.timestamp !== firstSnap.timestamp)
-    ? Math.max(0.05, (new Date(latestSnap.timestamp) - new Date(firstSnap.timestamp)) / 3600000)
+  // Deduplicate snapshots by webUpdateTime FIRST so prevSnap is ALWAYS the previous distinct web cut!
+  const uniqueSnapshots = [];
+  const seenCuts = new Set();
+  for (const s of snapshots) {
+    const cutKey = s.webUpdateTime || s.timestamp;
+    if (!seenCuts.has(cutKey) || uniqueSnapshots.length === 0) {
+      seenCuts.add(cutKey);
+      uniqueSnapshots.push(s);
+    } else {
+      uniqueSnapshots[uniqueSnapshots.length - 1] = s;
+    }
+  }
+
+  const prevSnap = uniqueSnapshots.length >= 2 ? uniqueSnapshots[uniqueSnapshots.length - 2] : (uniqueSnapshots[0] || null);
+  const firstSnap = uniqueSnapshots.length >= 1 ? uniqueSnapshots[0] : null;
+  const latestSnap = uniqueSnapshots.length >= 1 ? uniqueSnapshots[uniqueSnapshots.length - 1] : null;
+
+  const hoursSinceFirst = (firstSnap && latestSnap && latestSnap !== firstSnap)
+    ? getCutGapHours(firstSnap, latestSnap)
     : null;
 
-  const hoursSincePrev = (prevSnap && latestSnap && latestSnap.timestamp !== prevSnap.timestamp)
-    ? Math.max(0.05, (new Date(latestSnap.timestamp) - new Date(prevSnap.timestamp)) / 3600000)
+  const hoursSincePrev = (prevSnap && latestSnap && latestSnap !== prevSnap)
+    ? getCutGapHours(prevSnap, latestSnap)
     : null;
 
   // Fallback recovery: if latestPlayers was ever empty but latestSnap has players, recover from snapshot
@@ -905,19 +936,6 @@ function buildDashboardData() {
     };
   });
 
-  // Deduplicate snapshots by webUpdateTime for clean chart progression & Bol history audit
-  const uniqueSnapshots = [];
-  const seenCuts = new Set();
-  for (const s of snapshots) {
-    const cutKey = s.webUpdateTime || s.timestamp;
-    if (!seenCuts.has(cutKey) || uniqueSnapshots.length === 0) {
-      seenCuts.add(cutKey);
-      uniqueSnapshots.push(s);
-    } else {
-      uniqueSnapshots[uniqueSnapshots.length - 1] = s;
-    }
-  }
-
   // --- PARTY VS RIVAL PARTY: LUREO & BOL INTELLIGENCE ENGINE ---
   const partyKeys = config.party.map(n => n.toLowerCase());
   const rivalKeys = config.rivals.map(n => n.toLowerCase());
@@ -934,11 +952,14 @@ function buildDashboardData() {
     lureoAdvantagePct = Number((((myPartyBaseDelta - rivalPartyBaseDelta) / rivalPartyBaseDelta) * 100).toFixed(1));
   }
 
-  // 2. Historical Bol Counter across all recorded cuts
+  // 2. Historical Bol Counter across all recorded SINGLE-HOUR cuts (skipping multi-hour gaps)
   const bolHistoryCount = {};
   const bolHistoryLastTier = {};
 
   for (let i = 1; i < uniqueSnapshots.length; i++) {
+    const gapH = getCutGapHours(uniqueSnapshots[i - 1], uniqueSnapshots[i]);
+    if (gapH > 2.2) continue; // Skip multi-hour gaps (e.g. overnight or missed cuts)
+
     const prevS = uniqueSnapshots[i - 1].players || {};
     const currS = uniqueSnapshots[i].players || {};
 
@@ -951,7 +972,7 @@ function buildDashboardData() {
     for (const k of partyKeys) {
       if (currS[k] && prevS[k] && cutPartyBase) {
         const d = Number(((currS[k].score - prevS[k].score) * 100).toFixed(2));
-        const bol = classifyBolFromRatio(d / cutPartyBase, d);
+        const bol = classifyBolFromRatio(d / cutPartyBase, d, gapH);
         if (bol) {
           bolHistoryCount[k] = (bolHistoryCount[k] || 0) + 1;
           bolHistoryLastTier[k] = bol.tier;
@@ -962,7 +983,7 @@ function buildDashboardData() {
     for (const k of rivalKeys) {
       if (currS[k] && prevS[k] && cutRivalBase) {
         const d = Number(((currS[k].score - prevS[k].score) * 100).toFixed(2));
-        const bol = classifyBolFromRatio(d / cutRivalBase, d);
+        const bol = classifyBolFromRatio(d / cutRivalBase, d, gapH);
         if (bol) {
           bolHistoryCount[k] = (bolHistoryCount[k] || 0) + 1;
           bolHistoryLastTier[k] = bol.tier;
@@ -971,12 +992,16 @@ function buildDashboardData() {
     }
   }
 
+  const latestCutGapHours = uniqueSnapshots.length >= 2
+    ? getCutGapHours(uniqueSnapshots[uniqueSnapshots.length - 2], uniqueSnapshots[uniqueSnapshots.length - 1])
+    : 1.0;
+
   // 3. Attach current-cut Bol status & historical Bol count to every enriched player
   enrichedPlayers.forEach(p => {
     const key = p.name.toLowerCase();
     const groupBase = p.isParty ? myPartyBaseDelta : (p.isRival ? rivalPartyBaseDelta : rivalPartyBaseDelta);
     const ratio = groupBase > 0 ? (p.lastDeltaExp / groupBase) : 1;
-    p.activeBol = classifyBolFromRatio(ratio, p.lastDeltaExp);
+    p.activeBol = classifyBolFromRatio(ratio, p.lastDeltaExp, latestCutGapHours);
     p.bolRatio = groupBase > 0 ? Number(ratio.toFixed(2)) : 1.0;
     p.bolsUsedCount = bolHistoryCount[key] || 0;
     p.lastBolTier = bolHistoryLastTier[key] || null;

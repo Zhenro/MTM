@@ -3225,6 +3225,812 @@
       }
     },
     {
+      "timestamp": "2026-11-21T14:35:00.000Z",
+      "webUpdateTime": "21/11/2026, 10:30",
+      "players": {
+        "alchefirex": {
+          "name": "AlcheFirex",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 55.5,
+          "score": 1751.555,
+          "raceRank": 1
+        },
+        "aikome": {
+          "name": "aikoMe",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 49.63,
+          "score": 1751.4963,
+          "raceRank": 2
+        },
+        "lockwood": {
+          "name": "Lockwood",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 41.34,
+          "score": 1751.4134,
+          "raceRank": 3
+        },
+        "yabusa": {
+          "name": "YABUSA",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 38.68,
+          "score": 1751.3868,
+          "raceRank": 4
+        },
+        "legnardl": {
+          "name": "LegnarDL",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 38.33,
+          "score": 1751.3833,
+          "raceRank": 5
+        },
+        "naranja02": {
+          "name": "Naranja02",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 37.88,
+          "score": 1751.3788,
+          "raceRank": 6
+        },
+        "maylen": {
+          "name": "MAYLEN",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 36.54,
+          "score": 1751.3654,
+          "raceRank": 7
+        },
+        "smillers": {
+          "name": "SMILLERS",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 36.52,
+          "score": 1751.3652,
+          "raceRank": 8
+        },
+        "runelayz": {
+          "name": "RuneLayz",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 34.8,
+          "score": 1751.348,
+          "raceRank": 9
+        },
+        "antimather": {
+          "name": "Antimather",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 35.04,
+          "score": 1751.3504,
+          "raceRank": 10
+        },
+        "th4natos": {
+          "name": "Th4natos",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 33.04,
+          "score": 1751.3304,
+          "raceRank": 11
+        },
+        "bichotax": {
+          "name": "BICHOTAx",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 33.1,
+          "score": 1751.331,
+          "raceRank": 12
+        },
+        "galactus": {
+          "name": "GALACTUS",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 31.98,
+          "score": 1751.3198,
+          "raceRank": 13
+        },
+        "miaelf": {
+          "name": "MiaElf",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 31.58,
+          "score": 1751.3158,
+          "raceRank": 14
+        },
+        "emito": {
+          "name": "Emito",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 30.7,
+          "score": 1751.307,
+          "raceRank": 15
+        },
+        "uzumaki": {
+          "name": "Uzumaki",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 30.37,
+          "score": 1751.3037,
+          "raceRank": 16
+        },
+        "ichig0": {
+          "name": "ICHIG0",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 28.37,
+          "score": 1751.2837,
+          "raceRank": 17
+        },
+        "shukaku": {
+          "name": "ShukaKu",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 28.8,
+          "score": 1751.288,
+          "raceRank": 18
+        },
+        "drhouse": {
+          "name": "DrHouse",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 27.38,
+          "score": 1751.2738,
+          "raceRank": 19
+        },
+        "araqiel": {
+          "name": "Araqiel",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 27.11,
+          "score": 1751.2711,
+          "raceRank": 20
+        },
+        "makengod": {
+          "name": "MakenGOD",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 26.81,
+          "score": 1751.2681,
+          "raceRank": 21
+        },
+        "dmmakenso": {
+          "name": "DmMakenso",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 26.42,
+          "score": 1751.2642,
+          "raceRank": 22
+        },
+        "mito": {
+          "name": "Mito",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 25.04,
+          "score": 1751.2504,
+          "raceRank": 23
+        },
+        "ofyucosm": {
+          "name": "OfYuCosM",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 23.41,
+          "score": 1751.2341,
+          "raceRank": 24
+        },
+        "azahara": {
+          "name": "Azahara",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 22.37,
+          "score": 1751.2237,
+          "raceRank": 25
+        },
+        "matyu": {
+          "name": "Matyu",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 21.52,
+          "score": 1751.2152,
+          "raceRank": 26
+        },
+        "xxcarloxx": {
+          "name": "xXCaRLoXx",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 21.07,
+          "score": 1751.2107,
+          "raceRank": 27
+        },
+        "vanessalem": {
+          "name": "VanessaLEM",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 21,
+          "score": 1751.21,
+          "raceRank": 28
+        },
+        "ofyucole": {
+          "name": "OfYuCoLe",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 20.69,
+          "score": 1751.2069,
+          "raceRank": 29
+        },
+        "seitanmoon": {
+          "name": "SeitanMoon",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 20.33,
+          "score": 1751.2033,
+          "raceRank": 30
+        },
+        "necrosis": {
+          "name": "NECROSIS",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 15.95,
+          "score": 1751.1595,
+          "raceRank": 31
+        },
+        "kiritole": {
+          "name": "KiritoLE",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 15.27,
+          "score": 1751.1527,
+          "raceRank": 32
+        },
+        "heydenz": {
+          "name": "heydeNz",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 7.55,
+          "score": 1751.0755,
+          "raceRank": 33
+        },
+        "chahae": {
+          "name": "ChaHae",
+          "totalLevel": 1751,
+          "masterLevel": 1351,
+          "masterExp": 4.07,
+          "score": 1751.0407,
+          "raceRank": 34
+        },
+        "faquumg": {
+          "name": "FaquuMG",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 91.07,
+          "score": 1750.9107,
+          "raceRank": 35
+        },
+        "blackdot": {
+          "name": "BlackDot",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 32.34,
+          "score": 1750.3234,
+          "raceRank": 36
+        },
+        "amon": {
+          "name": "AMON",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 29.41,
+          "score": 1750.2941,
+          "raceRank": 37
+        },
+        "kenpachi": {
+          "name": "kenpachi",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 24.04,
+          "score": 1750.2404,
+          "raceRank": 38
+        },
+        "django": {
+          "name": "DJANGO",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 21.42,
+          "score": 1750.2142,
+          "raceRank": 39
+        },
+        "ninatucker": {
+          "name": "NinaTucker",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 19.45,
+          "score": 1750.1945,
+          "raceRank": 40
+        },
+        "katiel": {
+          "name": "Katiel",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 16.2,
+          "score": 1750.162,
+          "raceRank": 41
+        },
+        "ayase": {
+          "name": "Ayase",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 16.1,
+          "score": 1750.161,
+          "raceRank": 42
+        },
+        "apolyon": {
+          "name": "Apolyon",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 15.9,
+          "score": 1750.159,
+          "raceRank": 43
+        },
+        "esil": {
+          "name": "Esil",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 15.41,
+          "score": 1750.1541,
+          "raceRank": 44
+        },
+        "litthium": {
+          "name": "Litthium",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 15.07,
+          "score": 1750.1507,
+          "raceRank": 45
+        },
+        "apalache": {
+          "name": "APALACHE",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 13.39,
+          "score": 1750.1339,
+          "raceRank": 46
+        },
+        "astraea": {
+          "name": "Astraea",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 10.98,
+          "score": 1750.1098,
+          "raceRank": 47
+        },
+        "elsitaalch": {
+          "name": "ElsitaAlch",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 8.88,
+          "score": 1750.0888,
+          "raceRank": 48
+        },
+        "choa": {
+          "name": "Choa",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 8.65,
+          "score": 1750.0865,
+          "raceRank": 49
+        },
+        "amazona": {
+          "name": "amazona",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 7.04,
+          "score": 1750.0704,
+          "raceRank": 50
+        },
+        "lilimon": {
+          "name": "Lilimon",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 6.88,
+          "score": 1750.0688,
+          "raceRank": 51
+        },
+        "spenser": {
+          "name": "SPENSER",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 6.49,
+          "score": 1750.0649,
+          "raceRank": 52
+        },
+        "mizakii": {
+          "name": "MizaKii",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 6.02,
+          "score": 1750.0602,
+          "raceRank": 53
+        },
+        "bmkirito": {
+          "name": "BMKirito",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 4.51,
+          "score": 1750.0451,
+          "raceRank": 54
+        },
+        "anduinx": {
+          "name": "Anduinx",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 4.48,
+          "score": 1750.0448,
+          "raceRank": 55
+        },
+        "abby": {
+          "name": "Abby",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 3.89,
+          "score": 1750.0389,
+          "raceRank": 56
+        },
+        "priinxx": {
+          "name": "Priinxx",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 3.79,
+          "score": 1750.0379,
+          "raceRank": 57
+        },
+        "torotonton": {
+          "name": "Torotonton",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 3.57,
+          "score": 1750.0357,
+          "raceRank": 58
+        },
+        "cyma": {
+          "name": "CYMA",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 3.56,
+          "score": 1750.0356,
+          "raceRank": 59
+        },
+        "dltoshiro": {
+          "name": "DLTosHiro",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 2.52,
+          "score": 1750.0252,
+          "raceRank": 60
+        },
+        "xtusupitex": {
+          "name": "xTusupiteX",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 2.21,
+          "score": 1750.0221,
+          "raceRank": 61
+        },
+        "am4t3r4zu": {
+          "name": "AM4T3R4ZU",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 2.02,
+          "score": 1750.0202,
+          "raceRank": 62
+        },
+        "vampirica": {
+          "name": "Vampirica",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 1.25,
+          "score": 1750.0125,
+          "raceRank": 63
+        },
+        "xhakken": {
+          "name": "xHakken",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 1.15,
+          "score": 1750.0115,
+          "raceRank": 64
+        },
+        "lamalota": {
+          "name": "LaMalota",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 0.73,
+          "score": 1750.0073,
+          "raceRank": 65
+        },
+        "fell": {
+          "name": "Fell",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 0.72,
+          "score": 1750.0072,
+          "raceRank": 66
+        },
+        "finiii": {
+          "name": "Finiii",
+          "totalLevel": 1750,
+          "masterLevel": 1350,
+          "masterExp": 0.41,
+          "score": 1750.0041,
+          "raceRank": 67
+        },
+        "quiomara": {
+          "name": "Quiomara",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 99.96,
+          "score": 1749.9996,
+          "raceRank": 68
+        },
+        "othello": {
+          "name": "Othello",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 99.76,
+          "score": 1749.9976,
+          "raceRank": 69
+        },
+        "mglobatos": {
+          "name": "MGlobatos",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 99.44,
+          "score": 1749.9944,
+          "raceRank": 70
+        },
+        "melangie": {
+          "name": "MelAngie",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 99.41,
+          "score": 1749.9941,
+          "raceRank": 71
+        },
+        "zarathos": {
+          "name": "ZARATHOS",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 98.62,
+          "score": 1749.9862,
+          "raceRank": 72
+        },
+        "ironthor": {
+          "name": "IRONTHOR",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 98.31,
+          "score": 1749.9831,
+          "raceRank": 73
+        },
+        "xxcrowxx": {
+          "name": "XxCROWxX",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 98.2,
+          "score": 1749.982,
+          "raceRank": 74
+        },
+        "magaoscura": {
+          "name": "MagaOscura",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 98.18,
+          "score": 1749.9818,
+          "raceRank": 75
+        },
+        "valkitty": {
+          "name": "VALKITTY",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 97.27,
+          "score": 1749.9727,
+          "raceRank": 76
+        },
+        "veronic4": {
+          "name": "VERONIC4",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.93,
+          "score": 1749.9693,
+          "raceRank": 77
+        },
+        "mitoro": {
+          "name": "MITORO",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.91,
+          "score": 1749.9691,
+          "raceRank": 78
+        },
+        "bkadrix": {
+          "name": "BKAdrix",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 79
+        },
+        "shyrka": {
+          "name": "Shyrka",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 80
+        },
+        "dyttoelf": {
+          "name": "DyttoElf",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 81
+        },
+        "therion": {
+          "name": "THERION",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 82
+        },
+        "deadmau5": {
+          "name": "Deadmau5",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 83
+        },
+        "spectrogg": {
+          "name": "SpectroGG",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 84
+        },
+        "jonatnight": {
+          "name": "JonatNight",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 85
+        },
+        "laracroftx": {
+          "name": "LaraCroftx",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 86
+        },
+        "jakotsu": {
+          "name": "JAKOTSU",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 87
+        },
+        "raknak": {
+          "name": "raknak",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 88
+        },
+        "arianne": {
+          "name": "Arianne",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 89
+        },
+        "cristalmay": {
+          "name": "CristalMay",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 90
+        },
+        "bellatr1x": {
+          "name": "Bellatr1X",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 91
+        },
+        "drykyo": {
+          "name": "Drykyo",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 92
+        },
+        "levissima": {
+          "name": "Levissima",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 93
+        },
+        "kirito70hp": {
+          "name": "KIRITO70HP",
+          "totalLevel": 1749,
+          "masterLevel": 1349,
+          "masterExp": 96.9,
+          "score": 1749.969,
+          "raceRank": 94
+        },
+        "deathmagic": {
+          "name": "Deathmagic",
+          "totalLevel": 1747,
+          "masterLevel": 1347,
+          "masterExp": 4.41,
+          "score": 1747.0441,
+          "raceRank": 95
+        },
+        "lfresaderl": {
+          "name": "lFRESADERl",
+          "totalLevel": 1747,
+          "masterLevel": 1347,
+          "masterExp": 0.39,
+          "score": 1747.0039,
+          "raceRank": 96
+        },
+        "ragnir": {
+          "name": "RAGNIR",
+          "totalLevel": 1746,
+          "masterLevel": 1346,
+          "masterExp": 11.51,
+          "score": 1746.1151,
+          "raceRank": 97
+        },
+        "yiyuchi": {
+          "name": "yiyuchi",
+          "totalLevel": 1745,
+          "masterLevel": 1345,
+          "masterExp": 49.63,
+          "score": 1745.4963,
+          "raceRank": 98
+        },
+        "zeinep": {
+          "name": "ZEINEP",
+          "totalLevel": 1745,
+          "masterLevel": 1345,
+          "masterExp": 38.34,
+          "score": 1745.3834,
+          "raceRank": 99
+        },
+        "yass": {
+          "name": "YASS",
+          "totalLevel": 1743,
+          "masterLevel": 1343,
+          "masterExp": 41.8,
+          "score": 1743.418,
+          "raceRank": 100
+        }
+      }
+    },
+    {
       "timestamp": "2026-11-21T17:13:09.429Z",
       "webUpdateTime": "21/11/2026, 11:35",
       "players": {
