@@ -25,7 +25,8 @@ const PORT = process.env.PORT || 3000;
 const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
 const REMOTE_SYNC_URL = process.env.REMOTE_SYNC_URL || ''; // e.g., https://mtm-g18b.onrender.com
 const IS_RENDER = Boolean(process.env.RENDER);
-const TOP_LIMIT = 100; // Strictly keep Top 100 players
+const TOP_LIMIT = 100; // Top 100 overall leaderboard
+const TOP_PER_CLASS_LIMIT = 10; // Top 10 per each of the 16 classes
 
 const DATA_DIR = path.join(__dirname, 'data');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
@@ -95,9 +96,8 @@ function loadHistory() {
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(HISTORY_FILE, 'utf8'));
-    // Ensure latestPlayers is trimmed to TOP_LIMIT
-    if (Array.isArray(parsed.latestPlayers) && parsed.latestPlayers.length > TOP_LIMIT) {
-      parsed.latestPlayers = parsed.latestPlayers.slice(0, TOP_LIMIT);
+    if (Array.isArray(parsed.latestPlayers) && parsed.latestPlayers.length > 260) {
+      parsed.latestPlayers = parsed.latestPlayers.slice(0, 260);
     }
     return parsed;
   } catch (e) {
@@ -109,8 +109,8 @@ function saveHistory(hist) {
   if (hist.snapshots && hist.snapshots.length > 300) {
     hist.snapshots = hist.snapshots.slice(-300);
   }
-  if (Array.isArray(hist.latestPlayers) && hist.latestPlayers.length > TOP_LIMIT) {
-    hist.latestPlayers = hist.latestPlayers.slice(0, TOP_LIMIT);
+  if (Array.isArray(hist.latestPlayers) && hist.latestPlayers.length > 260) {
+    hist.latestPlayers = hist.latestPlayers.slice(0, 260);
   }
   fs.writeFileSync(HISTORY_FILE, JSON.stringify(hist, null, 2));
 }
@@ -451,19 +451,17 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
     return b.reset - a.reset;
   });
 
-  // Ensure classRank reflects true Race position within each class category (by Score, not Grand Reset)
+  // Assign true overall raceRank and true classRank across all combined players
   const classRankCounters = {};
-  combinedPlayers.forEach((p) => {
+  combinedPlayers.forEach((p, idx) => {
+    p.raceRank = idx + 1;
     const cat = p.category || '-';
     classRankCounters[cat] = (classRankCounters[cat] || 0) + 1;
     p.classRank = classRankCounters[cat];
   });
 
-  // Strictly keep Top 100
-  const trimmedPlayers = combinedPlayers.slice(0, TOP_LIMIT);
-  trimmedPlayers.forEach((p, idx) => {
-    p.raceRank = idx + 1;
-  });
+  // Retain Overall Top 100 PLUS Top 10 of each of the 16 classes (so every class tab always has its full Top 10!)
+  const trimmedPlayers = combinedPlayers.filter(p => p.raceRank <= TOP_LIMIT || p.classRank <= TOP_PER_CLASS_LIMIT);
 
   const nowIso = new Date().toISOString();
   const webUpdateChanged = Boolean(detectedWebUpdate && detectedWebUpdate !== history.lastWebUpdate);
@@ -866,9 +864,9 @@ function buildDashboardData() {
     : null;
 
   // Fallback recovery: if latestPlayers was ever empty but latestSnap has players, recover from snapshot
-  let rawPlayers = Array.isArray(history.latestPlayers) ? history.latestPlayers.slice(0, TOP_LIMIT) : [];
+  let rawPlayers = Array.isArray(history.latestPlayers) ? history.latestPlayers : [];
   if (rawPlayers.length === 0 && latestSnap && latestSnap.players) {
-    rawPlayers = Object.values(latestSnap.players).sort((a, b) => b.score - a.score).slice(0, TOP_LIMIT).map((sp, i) => ({
+    rawPlayers = Object.values(latestSnap.players).sort((a, b) => b.score - a.score).map((sp, i) => ({
       name: sp.name,
       className: sp.className || 'Top Competitor',
       category: sp.category || '-',
@@ -1141,6 +1139,15 @@ function buildDashboardData() {
     };
   });
 
+  // Build Top 10 per Class Category map for the bottom Class Tabs section
+  const classTop10 = {};
+  for (const cat of CLASSES) {
+    classTop10[cat] = enrichedPlayers
+      .filter(p => p.category === cat)
+      .sort((a, b) => a.classRank - b.classRank)
+      .slice(0, TOP_PER_CLASS_LIMIT);
+  }
+
   return {
     config: {
       targetLevel: config.targetLevel,
@@ -1158,12 +1165,13 @@ function buildDashboardData() {
       lastWebUpdate: history.lastWebUpdate,
       lastFetchSource: history.lastFetchSource || 'seed',
       snapshotCount: uniqueSnapshots.length,
-      totalTrackedPlayers: enrichedPlayers.length
+      totalTrackedPlayers: Math.min(TOP_LIMIT, enrichedPlayers.length)
     },
     partyIntel,
     partyMembers,
     competitors,
     leaderboard: enrichedPlayers.slice(0, TOP_LIMIT),
+    classTop10,
     chartSeries
   };
 }

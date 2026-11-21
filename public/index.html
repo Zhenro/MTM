@@ -215,6 +215,48 @@
       </div>
     </section>
 
+    <!-- SECTION 4: TOP 10 PER CLASS (16 TABS) -->
+    <section class="glass rounded-2xl p-6">
+      <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
+        <div>
+          <h3 class="text-lg font-bold text-white">⚔️ Ranking por Raza — Top 10 de cada Clase (16 Razas)</h3>
+          <p class="text-xs text-slate-400">
+            Selecciona una raza para ver a sus <b>10 mejores competidores reales en la carrera</b> ordenados por <b>Nivel Total + % Master Exp</b>.
+          </p>
+        </div>
+        <span id="activeClassBadge" class="px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 uppercase">
+          Raza: Alchemist
+        </span>
+      </div>
+
+      <!-- 16 Class Tabs -->
+      <div id="classTabsContainer" class="flex flex-wrap items-center gap-2 mb-5 pb-3 border-b border-slate-800">
+        <!-- Populated by JS -->
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400 uppercase bg-slate-900/50">
+              <th class="py-3 px-3">Pos Raza</th>
+              <th class="py-3 px-3">Personaje</th>
+              <th class="py-3 px-3">Clase</th>
+              <th class="py-3 px-3 text-center">Nivel (Norm + Master)</th>
+              <th class="py-3 px-3">Master Exp %</th>
+              <th class="py-3 px-3">Δ Último Corte</th>
+              <th class="py-3 px-3 text-center">BOL</th>
+              <th class="py-3 px-3">Ritmo (Exp/h)</th>
+              <th class="py-3 px-3">Próx. Nivel</th>
+              <th class="py-3 px-3">Falta p/ 1800</th>
+            </tr>
+          </thead>
+          <tbody id="classLeaderboardBody" class="divide-y divide-slate-800/60">
+            <!-- Populated by JS -->
+          </tbody>
+        </table>
+      </div>
+    </section>
+
   </main>
 
   <!-- RIVALS WATCHLIST MODAL -->
@@ -355,6 +397,26 @@
       'fighter', 'lancer', 'rune', 'slayer', 'crusher', 'lwizard',
       'lemuria', 'illusion', 'alchemist', 'crusader'
     ];
+
+    const CLASS_LABELS = [
+      { id: 'alchemist', label: '🧪 Alchemists' },
+      { id: 'elf', label: '🏹 Elfs' },
+      { id: 'gladiator', label: '⚔️ Gladiators' },
+      { id: 'lord', label: '👑 Lords' },
+      { id: 'rune', label: '🔮 Rune Wizards' },
+      { id: 'crusader', label: '🛡️ Crusaders' },
+      { id: 'knight', label: '🗡️ Knights' },
+      { id: 'summoner', label: '🌀 Summoners' },
+      { id: 'lancer', label: '🔱 Lancers' },
+      { id: 'fighter', label: '🥊 Fighters' },
+      { id: 'crusher', label: '🔫 Gun Crushers' },
+      { id: 'illusion', label: '🥷 Illusion Knights' },
+      { id: 'lwizard', label: '✨ Light Wizards' },
+      { id: 'wizard', label: '⚡ Wizards' },
+      { id: 'lemuria', label: '🔮 Lemuria Mages' },
+      { id: 'slayer', label: '🗡️ Slayers' }
+    ];
+    let selectedClassTab = 'alchemist';
 
     async function fetchHtmlViaBrowserProxy(targetUrl) {
       const proxies = [
@@ -515,7 +577,128 @@
       renderLureoBolBanner();
       renderRivalsRadar();
       renderLeaderboard();
+      renderClassLeaderboardSection();
       renderChart();
+    }
+
+    function selectClassTab(catId) {
+      selectedClassTab = catId;
+      renderClassLeaderboardSection();
+    }
+
+    function renderClassLeaderboardSection() {
+      const tabsContainer = document.getElementById('classTabsContainer');
+      const tbody = document.getElementById('classLeaderboardBody');
+      const badgeEl = document.getElementById('activeClassBadge');
+      if (!tabsContainer || !tbody || !appState) return;
+
+      const target = appState.config.targetLevel || 1800;
+      const classTop10Map = appState.classTop10 || {};
+
+      // Render 16 class tabs, highlighting classes that contain a Party member
+      tabsContainer.innerHTML = CLASS_LABELS.map(c => {
+        const isActive = c.id === selectedClassTab;
+        const list = classTop10Map[c.id] || [];
+        const hasPartyMember = list.some(p => p.isParty);
+        const partyDot = hasPartyMember
+          ? `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400" title="Tienes un miembro de tu Party en esta raza"></span>`
+          : '';
+
+        const btnClass = isActive
+          ? 'bg-emerald-600 text-white border-emerald-400 shadow-lg shadow-emerald-900/40'
+          : 'bg-slate-900/90 hover:bg-slate-800 text-slate-300 border-slate-700/80';
+
+        return `
+          <button onclick="selectClassTab('${c.id}')" class="px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition ${btnClass}">
+            <span>${c.label}</span>
+            ${partyDot}
+          </button>
+        `;
+      }).join('');
+
+      const activeMeta = CLASS_LABELS.find(c => c.id === selectedClassTab);
+      if (badgeEl && activeMeta) {
+        badgeEl.textContent = `${activeMeta.label} (Top 10)`;
+      }
+
+      // Fallback: if classTop10 isn't populated for a class yet, filter from leaderboard
+      let list = classTop10Map[selectedClassTab];
+      if (!Array.isArray(list) || list.length === 0) {
+        list = (appState.leaderboard || []).filter(p => p.category === selectedClassTab).slice(0, 10);
+      }
+
+      if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="10" class="py-6 text-center text-slate-500">Sin jugadores registrados en esta raza en el corte actual.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = list.map((p, idx) => {
+        const classPos = p.classRank || (idx + 1);
+        const rowBg = p.isParty
+          ? 'bg-emerald-950/30 hover:bg-emerald-900/40 border-l-4 border-l-emerald-500'
+          : p.isRival
+            ? 'bg-rose-950/20 hover:bg-rose-900/30 border-l-4 border-l-rose-500'
+            : 'hover:bg-slate-800/40';
+
+        const badge = p.isParty
+          ? `<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">MI PARTY</span>`
+          : p.isRival
+            ? `<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">RIVAL</span>`
+            : p.isParty3
+              ? `<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">PARTY 3</span>`
+              : p.isParty4
+                ? `<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-bold rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">PARTY 4</span>`
+                : '';
+
+        const deltaHtml = p.lastDeltaExp > 0
+          ? `<span class="text-emerald-400 font-bold mono">+${p.lastDeltaExp.toFixed(2)}%</span>`
+          : `<span class="text-slate-500 mono">0.00%</span>`;
+
+        const bolColHtml = p.activeBol
+          ? renderBolBadge(p.activeBol)
+          : `<span class="text-slate-600 mono">-</span>`;
+
+        const speedHtml = p.expPerHour
+          ? `<span class="mono text-indigo-300 font-semibold">${p.expPerHour}% /h</span>`
+          : `<span class="text-slate-500">En espera corte</span>`;
+
+        const etaNext = p.etaNextLevelHours
+          ? `<span class="mono text-emerald-300">~${p.etaNextLevelHours}h</span>`
+          : `<span class="mono text-slate-400">Falta ${(100 - p.masterExp).toFixed(2)}%</span>`;
+
+        const missingLvls = Math.max(0, target - p.score).toFixed(2);
+
+        return `
+          <tr class="${rowBg} transition">
+            <td class="py-3 px-3 font-extrabold mono text-white">
+              #${classPos}
+              <span class="text-[10px] text-slate-500 block font-normal">(#${p.raceRank} General)</span>
+            </td>
+            <td class="py-3 px-3 font-bold text-white">
+              <a href="${p.profileUrl}" target="_blank" class="hover:underline">${p.name}</a>
+              ${badge}
+            </td>
+            <td class="py-3 px-3 text-slate-300">${p.className}</td>
+            <td class="py-3 px-3 text-center">
+              <span class="mono font-extrabold text-sm text-white">${p.totalLevel}</span>
+              <span class="text-[11px] text-slate-400 block mono">(${p.level} + ${p.masterLevel})</span>
+            </td>
+            <td class="py-3 px-3">
+              <div class="flex items-center gap-2">
+                <div class="w-20 h-2 bg-slate-800 rounded-full overflow-hidden">
+                  <div class="h-full ${p.isParty ? 'bg-emerald-500' : 'bg-indigo-500'}" style="width: ${Math.min(100, p.masterExp)}%"></div>
+                </div>
+                <span class="mono font-bold text-white">${p.masterExp.toFixed(2)}%</span>
+              </div>
+            </td>
+            <td class="py-3 px-3">${deltaHtml}</td>
+            <td class="py-3 px-3 text-center">${bolColHtml}</td>
+            <td class="py-3 px-3">${speedHtml}</td>
+            <td class="py-3 px-3">${etaNext}</td>
+            <td class="py-3 px-3 mono text-slate-300">${missingLvls} lvls</td>
+          </tr>
+        `;
+      }).join('');
     }
 
     function renderBolBadge(activeBol) {

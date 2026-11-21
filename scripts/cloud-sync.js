@@ -130,8 +130,16 @@ async function run() {
     return b.reset - a.reset;
   });
 
-  const top100 = all.slice(0, 100).map((p, i) => ({ ...p, raceRank: i + 1 }));
-  console.log(`Pushing Top ${top100.length} for new cut ${officialCut} to Render...`);
+  const classCounters = {};
+  all.forEach((p, i) => {
+    p.raceRank = i + 1;
+    classCounters[p.category] = (classCounters[p.category] || 0) + 1;
+    p.classRank = classCounters[p.category];
+  });
+
+  // Retain Overall Top 100 + Top 10 of each of the 16 classes
+  const top100AndClasses = all.filter(p => p.raceRank <= 100 || p.classRank <= 10);
+  console.log(`Pushing ${top100AndClasses.length} players (Top 100 + Top 10 per class) for cut ${officialCut} to Render...`);
 
   const ingestRes = await fetch(`${REMOTE_SYNC_URL}/api/ingest`, {
     method: 'POST',
@@ -139,7 +147,7 @@ async function run() {
     body: JSON.stringify({
       adminPin: ADMIN_PIN,
       webUpdateTime: officialCut,
-      players: top100
+      players: top100AndClasses
     })
   });
 
@@ -167,7 +175,7 @@ async function run() {
     } catch (e) {}
 
     const compact = {};
-    top100.forEach(p => {
+    top100AndClasses.forEach(p => {
       compact[p.name.toLowerCase()] = {
         name: p.name, totalLevel: p.totalLevel, masterLevel: p.masterLevel,
         masterExp: p.masterExp, score: p.score, raceRank: p.raceRank
@@ -180,7 +188,7 @@ async function run() {
         players: compact
       });
     }
-    localHist.latestPlayers = top100;
+    localHist.latestPlayers = top100AndClasses;
     localHist.lastWebUpdate = officialCut;
     localHist.lastFetchAt = new Date().toISOString();
     fs.writeFileSync(LOCAL_HISTORY_FILE, JSON.stringify(localHist, null, 2));
