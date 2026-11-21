@@ -81,20 +81,36 @@ async function run() {
 
   // 3. New cut detected! Fetch remaining 15 classes
   const map = new Map();
+  const fetchedClasses = new Set(['elf']);
   for (const pl of probeParsed.players) map.set(pl.name.toLowerCase(), pl);
 
   for (const c of CLASSES.slice(1)) {
-    try {
-      const r = await fetch(`https://webx.muthematrix.com/rankings/characters/class/${c}/`, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (attempt > 0) await new Promise(res => setTimeout(res, 600 * attempt));
+        const r = await fetch(`https://webx.muthematrix.com/rankings/characters/class/${c}/`, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+          }
+        });
+        const t = await r.text();
+        const p = parseClassHtml(t, c);
+        if (p.players.length > 0) {
+          fetchedClasses.add(c);
+          for (const pl of p.players) map.set(pl.name.toLowerCase(), pl);
+          break;
         }
-      });
-      const t = await r.text();
-      const p = parseClassHtml(t, c);
-      for (const pl of p.players) map.set(pl.name.toLowerCase(), pl);
-      await new Promise(res => setTimeout(res, 200));
-    } catch (e) {}
+      } catch (e) {}
+    }
+    await new Promise(res => setTimeout(res, 250));
+  }
+
+  console.log(`Fetched ${fetchedClasses.size}/16 classes.`);
+  const required = ['elf', 'alchemist', 'lord', 'rune', 'gladiator'];
+  const missingReq = required.filter(c => !fetchedClasses.has(c));
+  if (missingReq.length > 0 || fetchedClasses.size < 14) {
+    console.log(`Aborting push: incomplete class scan (missing: ${missingReq.join(', ')})`);
+    return;
   }
 
   const all = Array.from(map.values()).sort((a, b) => {

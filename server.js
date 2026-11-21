@@ -395,27 +395,26 @@ async function processNewTop100(topPlayers, detectedWebUpdate, fetchSource = 'di
     };
   }
 
-  // MERGE GUARD: If a class category failed to load in this scan, preserve players of that category
-  // (and ALWAYS preserve any Party or Rival member that wasn't returned in the partial scan)
-  const existingPlayers = Array.isArray(history.latestPlayers) ? history.latestPlayers : [];
-  const mergedMap = new Map();
-
-  // First, seed from previous valid state for missing categories or missing party/rival members
-  const partyAndRivals = new Set([...config.party, ...config.rivals].map(n => n.toLowerCase()));
-  for (const oldP of existingPlayers) {
-    const key = oldP.name.toLowerCase();
-    const catMissing = fetchedCategories && !fetchedCategories.has(oldP.category);
-    if (catMissing || partyAndRivals.has(key)) {
-      mergedMap.set(key, oldP);
+  // ATOMIC PARTY & RIVAL CLASS REQUIREMENT:
+  // Our party + top rivals span: elf, alchemist, lord, rune, gladiator, crusader, knight.
+  // If fetchedCategories is provided and ANY of our 5 party classes failed to download,
+  // REJECT the partial scan completely so we never mix 22:35 data for elf/crusader with 21:30 cached data for alchemist/lord/rune/gladiator!
+  const REQUIRED_PARTY_CLASSES = ['elf', 'alchemist', 'lord', 'rune', 'gladiator'];
+  if (fetchedCategories) {
+    const missingRequired = REQUIRED_PARTY_CLASSES.filter(c => !fetchedCategories.has(c));
+    if (missingRequired.length > 0 || fetchedCategories.size < 12) {
+      console.warn(`⚠️ Partial scan rejected (fetched ${fetchedCategories.size}/16 classes; missing: ${missingRequired.join(', ')}). Waiting for complete scan.`);
+      return {
+        status: 'partial_blocked',
+        recordedSnapshot: false,
+        webUpdateTime: history.lastWebUpdate,
+        totalPlayers: (history.latestPlayers || []).length,
+        message: `Escaneo incompleto desde IP de Render (${fetchedCategories.size}/16 razas); esperando escaneo completo de las 16 razas para no mezclar cortes.`
+      };
     }
   }
 
-  // Overwrite with all freshly fetched players
-  for (const newP of topPlayers) {
-    mergedMap.set(newP.name.toLowerCase(), newP);
-  }
-
-  const combinedPlayers = Array.from(mergedMap.values());
+  const combinedPlayers = [...topPlayers];
   combinedPlayers.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     if (b.gReset !== a.gReset) return b.gReset - a.gReset;
@@ -1021,11 +1020,13 @@ const server = http.createServer(async (req, res) => {
           return res.end(JSON.stringify({ ok: false, error: 'Empty players array rejected' }));
         }
 
+        const ingestedCats = new Set(incoming.players.map(p => p.category).filter(Boolean));
         const outcome = await processNewTop100(
           incoming.players,
           incoming.webUpdateTime || null,
           'remote-ingest',
-          true
+          true,
+          ingestedCats.size > 0 ? ingestedCats : null
         );
 
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
