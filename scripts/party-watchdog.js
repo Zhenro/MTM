@@ -75,11 +75,39 @@ function extractUserCpField(html, labelText) {
   return m ? stripTags(m[1]) : '';
 }
 
-function parseVipExpiryHours(vipText) {
-  const m = (vipText || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s*(\d{1,2}):(\d{2})/);
+// Mu The Matrix server clock is Colombia Time (UTC-5)
+const MTM_UTC_OFFSET_HOURS = -5;
+
+function parseMtmDateMs(dateText) {
+  // e.g., "22/11/2026, 12:29" in UTC-5
+  const m = (dateText || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s*(\d{1,2}):(\d{2})/);
   if (!m) return null;
-  const expDate = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]), Number(m[4]), Number(m[5]), 0);
-  return Number(((expDate - new Date()) / 3600000).toFixed(1));
+  const utcMs = Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]), Number(m[4]) - MTM_UTC_OFFSET_HOURS, Number(m[5]), 0);
+  return utcMs;
+}
+
+function parseVipExpiryHours(vipText) {
+  const expMs = parseMtmDateMs(vipText);
+  if (!expMs) return null;
+  return Number(((expMs - Date.now()) / 3600000).toFixed(1));
+}
+
+function computeOfflevelRemaining(lastLoginText, serverName) {
+  const loginMs = parseMtmDateMs(lastLoginText);
+  if (!loginMs) return null;
+  const isVipServer = /vip/i.test(serverName || '');
+  const maxHours = isVipServer ? 16 : 12;
+  const expiresAtMs = loginMs + (maxHours * 3600000);
+  const remainingMs = expiresAtMs - Date.now();
+  const remainingMinutes = Math.max(0, Math.floor(remainingMs / 60000));
+  const hrs = Math.floor(remainingMinutes / 60);
+  const mins = remainingMinutes % 60;
+  return {
+    maxHours,
+    remainingMinutes,
+    formatted: `${hrs}h ${String(mins).padStart(2, '0')}m`,
+    isUrgent: remainingMinutes <= 120 // <= 2 hours -> red alert
+  };
 }
 
 const sessionCookies = new Map();
@@ -176,6 +204,7 @@ async function fetchUserCpStatus(acc) {
 
   const online = lowerStatus === 'online';
   const vipHoursLeft = parseVipExpiryHours(vipText);
+  const offlevel = online ? computeOfflevelRemaining(lastLogin, server) : null;
 
   return {
     character: acc.character,
@@ -185,6 +214,7 @@ async function fetchUserCpStatus(acc) {
     statusText: online ? 'Online' : 'Offline',
     server: online ? server : 'Desconectado',
     lastLogin,
+    offlevel,
     vipText,
     vipHoursLeft,
     checkedAt: new Date().toISOString()
@@ -200,25 +230,55 @@ async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, results, in
   const allOnline = onlineCount === totalCount && totalCount > 0;
   const unixNow = Math.floor(Date.now() / 1000);
 
-  const lines = results.map(r => {
+  // Render clean ANSI-colored table inside the live Discord board:
+  // - Removes static server name (MTM-VIP4)
+  // - Shows ONLINE + remaining /offlevel time in GREEN (>2h) or RED (<=2h)
+  const ANSI_RESET = '\u001b[0m';
+  const ANSI_GREEN = '\u001b[1;32m';
+  const ANSI_RED = '\u001b[1;31m';
+  const ANSI_YELLOW = '\u001b[1;33m';
+  const ANSI_WHITE = '\u001b[1;37m';
+  const ANSI_GRAY = '\u001b[0;37m';
+
+  const tableLines = results.map(r => {
     const dot = r.online === true ? '🟢' : (r.online === false ? '🔴' : '🟡');
-    const roleTag = r.role === 'Apoyo' ? ' *(Apoyo)*' : '';
-    const stateLabel = r.online === true ? `**ONLINE** (\`${r.server}\`)` : (r.online === false ? '**OFFLINE — ¡REVISAR!**' : '*Verificando...*');
-    const vipTag = (r.vipHoursLeft !== null && r.vipHoursLeft <= 12) ? ` | ⏳ VIP: \`${r.vipHoursLeft}h\`` : '';
-    return `${dot} **${r.character}**${roleTag} — ${stateLabel}${vipTag}`;
+    const nameLabel = (r.role === 'Apoyo' ? `${r.character} (Apoyo)` : r.character).padEnd(16, ' ');
+
+    if (r.online === true) {
+      let timerPart = `${ANSI_GREEN}ONLINE${ANSI_RESET}`;
+      if (r.offlevel) {
+        const timerColor = r.offlevel.isUrgent ? ANSI_RED : ANSI_GREEN;
+        const warnIcon = r.offlevel.isUrgent ? ' ⚠️' : '';
+        timerPart = `${ANSI_GREEN}ONLINE${ANSI_RESET}  ${ANSI_GRAY}|${ANSI_RESET}  ${timerColor}⏳ ${r.offlevel.formatted}${warnIcon}${ANSI_RESET}`;
+      }
+      const vipPart = (r.vipHoursLeft !== null && r.vipHoursLeft <= 12)
+        ? `  ${ANSI_YELLOW}(VIP ${r.vipHoursLeft}h)${ANSI_RESET}`
+        : '';
+      return `${dot} ${ANSI_WHITE}${nameLabel}${ANSI_RESET} ${timerPart}${vipPart}`;
+    } else if (r.online === false) {
+      return `${dot} ${ANSI_WHITE}${nameLabel}${ANSI_RESET} ${ANSI_RED}OFFLINE — ¡REVISAR!${ANSI_RESET}`;
+    } else {
+      return `${dot} ${ANSI_WHITE}${nameLabel}${ANSI_RESET} ${ANSI_YELLOW}Verificando...${ANSI_RESET}`;
+    }
   });
+
+  const boardBlock = '```ansi\n' + tableLines.join('\n') + '\n```';
+
+  const anyUrgentOfflevel = results.some(r => r.online === true && r.offlevel && r.offlevel.isUrgent);
 
   const payload = {
     username: '📡 MU Party Monitor (En Vivo)',
     embeds: [
       {
-        title: allOnline
-          ? `🟢 MONITOR EN VIVO — PARTY COMPLETA (${onlineCount}/${totalCount} ONLINE)`
-          : `🔴 MONITOR EN VIVO — ALERTA DE DESCONEXIÓN (${onlineCount}/${totalCount} ONLINE)`,
-        color: allOnline ? 0x10b981 : 0xef4444,
-        description: lines.join('\n') + `\n\n⏱️ Último chequeo en tiempo real: <t:${unixNow}:R> • Frecuencia: cada **${intervalSec}s**`,
+        title: !allOnline
+          ? `🔴 MONITOR EN VIVO — ALERTA DE DESCONEXIÓN (${onlineCount}/${totalCount} ONLINE)`
+          : anyUrgentOfflevel
+            ? `🟠 MONITOR EN VIVO — RENOVAR /OFFLEVEL PRONTO (${onlineCount}/${totalCount} ONLINE)`
+            : `🟢 MONITOR EN VIVO — PARTY COMPLETA (${onlineCount}/${totalCount} ONLINE)`,
+        color: !allOnline ? 0xef4444 : (anyUrgentOfflevel ? 0xf59e0b : 0x10b981),
+        description: boardBlock + `⏱️ Último chequeo: <t:${unixNow}:R> • 🟢 >2h / 🔴 ≤2h para renovar \`/offlevel\``,
         footer: {
-          text: 'Panel en Tiempo Real (Se actualiza solo en este mensaje sin generar spam)'
+          text: 'Panel en Tiempo Real (16h VIP / 12h Normal • Se actualiza solo cada 30s)'
         },
         timestamp: new Date().toISOString()
       }
@@ -364,6 +424,7 @@ async function runCheckCycle() {
     const stillOfflineReminders = [];
     const reconnectNotices = [];
     const vipWarnings = [];
+    const offlevelWarnings = [];
     const nowMs = Date.now();
     const repeatIntervalMs = Math.max(1, cfg.repeatOfflineAlertMinutes || 3) * 60 * 1000;
 
@@ -391,6 +452,15 @@ async function runCheckCycle() {
         const minsDown = prev.offlineSinceMs ? Math.max(1, Math.round((nowMs - prev.offlineSinceMs) / 60000)) : null;
         const downNote = minsDown ? ` *(estuvo offline ~${minsDown} min)*` : '';
         reconnectNotices.push(`🟢 **${st.character}** volvió a conectarse en **\`${st.server}\`**${downNote}`);
+      }
+
+      // Proactive /offlevel alert once when <= 60 minutes left (reset when lastLogin changes)
+      const sameSession = prev && prev.lastLogin === st.lastLogin;
+      if (st.online && st.offlevel && st.offlevel.remainingMinutes <= 60 && !(sameSession && prev.offlevelWarned)) {
+        offlevelWarnings.push(`⏰ **${st.character}**: le queda **${st.offlevel.formatted}** de \`/offlevel\` (Último ingreso: \`${st.lastLogin}\`). ¡Renovar pronto!`);
+        st.offlevelWarned = true;
+      } else if (sameSession && prev.offlevelWarned) {
+        st.offlevelWarned = true;
       }
 
       if (st.vipHoursLeft !== null && st.vipHoursLeft > 0 && st.vipHoursLeft <= 3.0 && (!prev || !prev.vipWarned)) {
@@ -448,7 +518,25 @@ async function runCheckCycle() {
       }).catch(() => {});
     }
 
-    // 5. Send VIP expiry warning to #1800
+    // 5. Send /offlevel renewal alert (< 1 hour left) to #1800
+    if (offlevelWarnings.length > 0) {
+      await fetch(cfg.alertsWebhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: '⏰ MU Offlevel Monitor',
+          content: '@here ⏰ **RENOVAR `/offlevel` PRONTO**',
+          embeds: [{
+            title: '⏰ Tiempo de /offlevel por agotarse (≤ 1 hora)',
+            color: 0xf97316,
+            description: offlevelWarnings.join('\n'),
+            timestamp: new Date().toISOString()
+          }]
+        })
+      }).catch(() => {});
+    }
+
+    // 6. Send VIP expiry warning to #1800
     if (vipWarnings.length > 0) {
       await fetch(cfg.alertsWebhookUrl, {
         method: 'POST',
