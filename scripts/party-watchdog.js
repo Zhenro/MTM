@@ -176,6 +176,7 @@ async function fetchUserCpStatus(acc) {
 
   return {
     character: acc.character,
+    role: acc.role || 'Party',
     ok: true,
     online,
     statusText: online ? 'Online' : 'Offline',
@@ -198,9 +199,10 @@ async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, results, in
 
   const lines = results.map(r => {
     const dot = r.online === true ? '🟢' : (r.online === false ? '🔴' : '🟡');
+    const roleTag = r.role === 'Apoyo' ? ' *(Apoyo)*' : '';
     const stateLabel = r.online === true ? `**ONLINE** (\`${r.server}\`)` : (r.online === false ? '**OFFLINE — ¡REVISAR!**' : '*Verificando...*');
     const vipTag = (r.vipHoursLeft !== null && r.vipHoursLeft <= 12) ? ` | ⏳ VIP: \`${r.vipHoursLeft}h\`` : '';
-    return `${dot} **${r.character}** — ${stateLabel}${vipTag}`;
+    return `${dot} **${r.character}**${roleTag} — ${stateLabel}${vipTag}`;
   });
 
   const payload = {
