@@ -1121,7 +1121,11 @@ function buildDashboardData() {
 
   const partyMembers = config.party.map(name => {
     const found = enrichedPlayers.find(p => p.name.toLowerCase() === name.toLowerCase());
-    return found || {
+    const liveInfo = history.liveStatus && history.liveStatus.byChar
+      ? history.liveStatus.byChar[name.toLowerCase()]
+      : null;
+
+    const baseObj = found || {
       name,
       className: 'Fuera del Top 100',
       category: '-',
@@ -1135,6 +1139,13 @@ function buildDashboardData() {
       isParty: true,
       notFound: true,
       bolsUsedCount: 0
+    };
+    return {
+      ...baseObj,
+      liveOnline: liveInfo ? liveInfo.online : null,
+      liveServer: liveInfo ? liveInfo.server : null,
+      liveCheckedAt: liveInfo ? liveInfo.checkedAt : null,
+      liveVipHoursLeft: liveInfo ? liveInfo.vipHoursLeft : null
     };
   }).sort((a, b) => b.score - a.score);
 
@@ -1242,7 +1253,8 @@ function buildDashboardData() {
       lastWebUpdate: history.lastWebUpdate,
       lastFetchSource: history.lastFetchSource || 'seed',
       snapshotCount: uniqueSnapshots.length,
-      totalTrackedPlayers: Math.min(TOP_LIMIT, enrichedPlayers.length)
+      totalTrackedPlayers: Math.min(TOP_LIMIT, enrichedPlayers.length),
+      liveStatusCheckedAt: history.liveStatus ? history.liveStatus.checkedAt : null
     },
     partyIntel,
     partyMembers,
@@ -1367,6 +1379,49 @@ const server = http.createServer(async (req, res) => {
 
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: true, outcome, state: buildDashboardData() }));
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
+  if (urlObj.pathname === '/api/live-status' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    req.on('end', () => {
+      try {
+        const incoming = JSON.parse(body);
+        const pin = incoming.adminPin || req.headers['x-admin-pin'] || '';
+        if (ADMIN_PIN && String(pin) !== String(ADMIN_PIN)) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'Invalid PIN' }));
+        }
+        const history = loadHistory();
+        const byChar = {};
+        for (const s of (incoming.statuses || [])) {
+          if (s.character) {
+            byChar[s.character.toLowerCase()] = {
+              character: s.character,
+              online: s.online,
+              statusText: s.statusText,
+              server: s.server,
+              vipText: s.vipText,
+              vipHoursLeft: s.vipHoursLeft,
+              checkedAt: s.checkedAt || incoming.checkedAt
+            };
+          }
+        }
+        history.liveStatus = {
+          checkedAt: incoming.checkedAt || new Date().toISOString(),
+          byChar
+        };
+        saveHistory(history);
+        const state = buildDashboardData();
+        broadcastSSE('update', { state });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true }));
       } catch (e) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: e.message }));

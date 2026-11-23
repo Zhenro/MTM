@@ -338,6 +338,14 @@
               setTimeout(() => playBeep(660, 0.4), 350);
               showToast(`⚠️ ALERTA PARTY: ${payload.stagnantNames.join(', ')} sin ganancia de EXP en este corte!`);
             }
+            if (payload.state && payload.state.partyMembers && audioAlarmEnabled) {
+              const offlineList = payload.state.partyMembers.filter(m => m.liveOnline === false).map(m => m.name);
+              if (offlineList.length > 0) {
+                playBeep(920, 0.35);
+                setTimeout(() => playBeep(600, 0.45), 400);
+                showToast(`🚨 DESCONEXIÓN DETECTADA: ${offlineList.join(', ')} está OFFLINE!`);
+              }
+            }
           } catch (err) {}
         });
       } catch (e) {}
@@ -672,14 +680,20 @@
           ? `~${m.etaNextLevelHours}h p/ ${m.totalLevel + 1}`
           : `Falta ${missingNext}% p/ ${m.totalLevel + 1}`;
 
-        const glowClass = m.isStagnant ? 'stagnant-glow' : 'party-glow';
+        const liveStatusBadge = m.liveOnline === true
+          ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40" title="Estado en tiempo real del Panel de Usuario">🟢 ${m.liveServer || 'ONLINE'}</span>`
+          : m.liveOnline === false
+            ? `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-rose-600/30 text-rose-300 border border-rose-500/60 animate-pulse" title="¡DESCONECTADO!">🔴 OFFLINE</span>`
+            : '';
+
+        const glowClass = (m.liveOnline === false || m.isStagnant) ? 'stagnant-glow' : 'party-glow';
 
         return `
           <div class="glass ${glowClass} rounded-2xl p-4 flex flex-col justify-between transition hover:-translate-y-0.5">
             <div>
               <div class="flex items-center justify-between gap-2 mb-2">
                 ${rankBadge}
-                <span class="text-[11px] text-slate-400 mono">Top #${m.classRank} ${m.category}</span>
+                ${liveStatusBadge || `<span class="text-[11px] text-slate-400 mono">Top #${m.classRank} ${m.category}</span>`}
               </div>
 
               <div class="mb-2">
