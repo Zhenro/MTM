@@ -5,17 +5,23 @@ const SECRET_FILE = path.join(__dirname, '..', 'data', 'accounts.secret.json');
 const STATE_FILE = path.join(__dirname, '..', 'data', 'watchdog-state.json');
 const REMOTE_SYNC_URL = process.env.REMOTE_SYNC_URL || 'https://mtm-g18b.onrender.com';
 const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
-const DEFAULT_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3MzQ5MjQxODE1MjYzMjQyMC9mTGFVdHdfQmo3aHhaU0Y1cTUxUHlRN0FmOHlVN1AzWjZ5aGxXMFUwN3phOF9VWWZzSlZYNDctcWs1YkwyZ2N1YnVRRw==';
+const DEFAULT_ALERTS_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3MzQ5MjQxODE1MjYzMjQyMC9mTGFVdHdfQmo3aHhaU0Y1cTUxUHlRN0FmOHlVN1AzWjZ5aGxXMFUwN3phOF9VWWZzSlZYNDctcWs1YkwyZ2N1YnVRRw==';
+const DEFAULT_BOARD_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3NDIyMTc5NDk5NzQ0MDY1NS9UZy1rSllOVnl5OFRhMzI5OENRU2NEd042ajNuSGlVQnB6MTdvVWFkZ21UQUFHX2NmQ0MwRzJ2Y1ZIbElCR1g2YWtlTw==';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function loadAccountsConfig() {
+  const defaultAlerts = Buffer.from(DEFAULT_ALERTS_WEBHOOK_B64, 'base64').toString('utf8');
+  const defaultBoard = Buffer.from(DEFAULT_BOARD_WEBHOOK_B64, 'base64').toString('utf8');
+
   if (process.env.MTM_ACCOUNTS_JSON) {
     try {
       const parsed = JSON.parse(process.env.MTM_ACCOUNTS_JSON);
       return {
-        discordWebhookUrl: process.env.DISCORD_WATCHDOG_WEBHOOK || process.env.DISCORD_WEBHOOK_URL || Buffer.from(DEFAULT_WEBHOOK_B64, 'base64').toString('utf8'),
+        alertsWebhookUrl: process.env.DISCORD_ALERTS_WEBHOOK || process.env.DISCORD_WEBHOOK_URL || defaultAlerts,
+        liveBoardWebhookUrl: process.env.DISCORD_LIVE_BOARD_WEBHOOK || defaultBoard,
         pollIntervalSeconds: Number(process.env.WATCHDOG_INTERVAL_SECONDS) || 30,
+        repeatOfflineAlertMinutes: Number(process.env.REPEAT_OFFLINE_ALERT_MINUTES) || 3,
         accounts: Array.isArray(parsed) ? parsed : (parsed.accounts || [])
       };
     } catch (e) {
@@ -26,12 +32,17 @@ function loadAccountsConfig() {
     const fileCfg = JSON.parse(fs.readFileSync(SECRET_FILE, 'utf8'));
     return {
       ...fileCfg,
-      pollIntervalSeconds: Number(process.env.WATCHDOG_INTERVAL_SECONDS) || fileCfg.pollIntervalSeconds || 30
+      alertsWebhookUrl: fileCfg.alertsWebhookUrl || fileCfg.discordWebhookUrl || defaultAlerts,
+      liveBoardWebhookUrl: fileCfg.liveBoardWebhookUrl || defaultBoard,
+      pollIntervalSeconds: Number(process.env.WATCHDOG_INTERVAL_SECONDS) || fileCfg.pollIntervalSeconds || 30,
+      repeatOfflineAlertMinutes: fileCfg.repeatOfflineAlertMinutes || 3
     };
   }
   return {
-    discordWebhookUrl: Buffer.from(DEFAULT_WEBHOOK_B64, 'base64').toString('utf8'),
+    alertsWebhookUrl: defaultAlerts,
+    liveBoardWebhookUrl: defaultBoard,
     pollIntervalSeconds: 30,
+    repeatOfflineAlertMinutes: 3,
     accounts: []
   };
 }
@@ -243,7 +254,7 @@ async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, results, in
   return existingMessageId;
 }
 
-async function sendUrgentDiscordAlert(webhookUrl, embed) {
+async function sendUrgentDiscordAlert(webhookUrl, embed, mentionEveryone = true) {
   if (!webhookUrl) return;
   try {
     const res = await fetch(webhookUrl, {
@@ -251,11 +262,11 @@ async function sendUrgentDiscordAlert(webhookUrl, embed) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         username: '🚨 ALERTA PARTY DC',
-        content: '🚨 **¡ATENCIÓN PARTY! SE DETECTÓ UNA DESCONEXIÓN**',
+        content: mentionEveryone ? '@here 🚨 **¡ATENCIÓN PARTY! SE DETECTÓ UNA DESCONEXIÓN**' : '🚨 **¡ATENCIÓN PARTY! RECORDATORIO DE DESCONEXIÓN**',
         embeds: [embed]
       })
     });
-    console.log(`Urgent DC alert sent (status ${res.status}): ${embed.title}`);
+    console.log(`Urgent DC alert sent to alerts channel (status ${res.status}): ${embed.title}`);
   } catch (e) {
     console.error('Error sending urgent alert:', e.message);
   }
@@ -318,17 +329,36 @@ async function runCheckCycle() {
     );
 
     const dcAlerts = [];
+    const stillOfflineReminders = [];
     const reconnectNotices = [];
     const vipWarnings = [];
+    const nowMs = Date.now();
+    const repeatIntervalMs = Math.max(1, cfg.repeatOfflineAlertMinutes || 3) * 60 * 1000;
 
     for (const st of results) {
       const prev = prevState.accounts ? prevState.accounts[st.character] : null;
       if (!st.ok) continue;
 
       if (prev && prev.online === true && st.online === false) {
-        dcAlerts.push(`🔴 **${st.character}** pasó a **OFFLINE** (estaba en \`${prev.server}\`)`);
+        st.offlineSinceMs = nowMs;
+        st.lastOfflineAlertMs = nowMs;
+        dcAlerts.push(`🔴 **${st.character}** SE DESCONECTÓ! (Estaba en \`${prev.server}\`)`);
+      } else if (prev && prev.online === false && st.online === false) {
+        st.offlineSinceMs = prev.offlineSinceMs || nowMs;
+        st.lastOfflineAlertMs = prev.lastOfflineAlertMs || nowMs;
+        if (nowMs - st.lastOfflineAlertMs >= repeatIntervalMs) {
+          const minsDown = Math.max(1, Math.round((nowMs - st.offlineSinceMs) / 60000));
+          stillOfflineReminders.push(`🔴 **${st.character}** sigue **OFFLINE** (lleva ~${minsDown} min desconectado)`);
+          st.lastOfflineAlertMs = nowMs;
+        }
+      } else if (!prev && st.online === false) {
+        st.offlineSinceMs = nowMs;
+        st.lastOfflineAlertMs = nowMs;
+        dcAlerts.push(`🔴 **${st.character}** está **OFFLINE** en este momento!`);
       } else if (prev && prev.online === false && st.online === true) {
-        reconnectNotices.push(`🟢 **${st.character}** se reconectó en **\`${st.server}\`**`);
+        const minsDown = prev.offlineSinceMs ? Math.max(1, Math.round((nowMs - prev.offlineSinceMs) / 60000)) : null;
+        const downNote = minsDown ? ` *(estuvo offline ~${minsDown} min)*` : '';
+        reconnectNotices.push(`🟢 **${st.character}** volvió a conectarse en **\`${st.server}\`**${downNote}`);
       }
 
       if (st.vipHoursLeft !== null && st.vipHoursLeft > 0 && st.vipHoursLeft <= 3.0 && (!prev || !prev.vipWarned)) {
@@ -339,27 +369,39 @@ async function runCheckCycle() {
       }
     }
 
-    // Update Live-Editing Board in Discord (edits the same single message every 30s!)
+    // 1. Update Live-Editing Status Board ONLY in the dedicated Status Channel (liveBoardWebhookUrl)
     const liveMessageId = await upsertLiveDiscordBoard(
-      cfg.discordWebhookUrl,
+      cfg.liveBoardWebhookUrl,
       prevState.liveMessageId,
       results,
       intervalSec
     );
 
-    // Send separate PING alert ONLY when an actual transition Online -> Offline happens
+    // 2. Send immediate PING alert to the Main Chat Channel (#1800 -> alertsWebhookUrl) when someone disconnects
     if (dcAlerts.length > 0) {
-      await sendUrgentDiscordAlert(cfg.discordWebhookUrl, {
+      await sendUrgentDiscordAlert(cfg.alertsWebhookUrl, {
         title: '🔴 DESCONEXIÓN DETECTADA EN TIEMPO REAL',
         color: 0xef4444,
         description: dcAlerts.join('\n'),
         footer: { text: 'MU Party Watchdog • Chequeo cada 30s' },
         timestamp: new Date().toISOString()
-      });
+      }, true);
     }
 
+    // 3. Send reminder every 3 min if someone is STILL offline
+    if (stillOfflineReminders.length > 0 && dcAlerts.length === 0) {
+      await sendUrgentDiscordAlert(cfg.alertsWebhookUrl, {
+        title: '⚠️ RECORDATORIO — PJ SIGUE DESCONECTADO',
+        color: 0xf97316,
+        description: stillOfflineReminders.join('\n'),
+        footer: { text: 'MU Party Watchdog • Recordatorio automático cada 3 min' },
+        timestamp: new Date().toISOString()
+      }, false);
+    }
+
+    // 4. Send reconnect notice to #1800
     if (reconnectNotices.length > 0) {
-      await fetch(cfg.discordWebhookUrl, {
+      await fetch(cfg.alertsWebhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -374,8 +416,9 @@ async function runCheckCycle() {
       }).catch(() => {});
     }
 
+    // 5. Send VIP expiry warning to #1800
     if (vipWarnings.length > 0) {
-      await fetch(cfg.discordWebhookUrl, {
+      await fetch(cfg.alertsWebhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
