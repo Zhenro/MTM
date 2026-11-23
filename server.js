@@ -1387,6 +1387,12 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (urlObj.pathname === '/api/live-status' && req.method === 'GET') {
+    const history = loadHistory();
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify(history.liveStatus || { checkedAt: null, liveMessageId: null, byChar: {} }));
+  }
+
   if (urlObj.pathname === '/api/live-status' && req.method === 'POST') {
     let body = '';
     req.on('data', chunk => body += chunk);
@@ -1415,13 +1421,15 @@ const server = http.createServer(async (req, res) => {
         }
         history.liveStatus = {
           checkedAt: incoming.checkedAt || new Date().toISOString(),
+          nodeId: incoming.nodeId || 'unknown',
+          liveMessageId: incoming.liveMessageId || (history.liveStatus && history.liveStatus.liveMessageId) || null,
           byChar
         };
         saveHistory(history);
         const state = buildDashboardData();
         broadcastSSE('update', { state });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ ok: true }));
+        res.end(JSON.stringify({ ok: true, liveMessageId: history.liveStatus.liveMessageId }));
       } catch (e) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: e.message }));

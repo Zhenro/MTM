@@ -283,14 +283,36 @@ async function run() {
 }
 
 const isWatchMode = process.argv.includes('--watch');
+const isBackupMode = process.argv.includes('--backup') || process.env.NODE_ROLE === 'backup';
+
+async function runWithRoleCheck() {
+  if (isBackupMode) {
+    try {
+      const res = await fetch(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/live-status`);
+      if (res.ok) {
+        const live = await res.json();
+        if (live && live.checkedAt && live.nodeId && live.nodeId.endsWith('-primary')) {
+          const ageSec = (Date.now() - new Date(live.checkedAt).getTime()) / 1000;
+          if (ageSec < 120) {
+            console.log(`💤 [Backup Cloud-Sync] Standby: PC Principal (${live.nodeId}) activa hace ${Math.round(ageSec)}s.`);
+            return;
+          }
+          console.log(`⚡ [Backup Cloud-Sync] FAILOVER: PC Principal inactiva (${Math.round(ageSec)}s). Verificando corte...`);
+        }
+      }
+    } catch (e) {}
+  }
+  await run();
+}
+
 if (isWatchMode) {
-  console.log('🔄 Auto-Sync Daemon started (checking official MTM cut every 2 minutes)...');
-  run().catch(console.error);
+  console.log(`🔄 Auto-Sync Daemon started [${isBackupMode ? 'BACKUP FAILOVER MODE' : 'PRIMARY MODE'}] (checking official MTM cut every 2 minutes)...`);
+  runWithRoleCheck().catch(console.error);
   setInterval(() => {
-    run().catch(console.error);
+    runWithRoleCheck().catch(console.error);
   }, 120000);
 } else {
-  run().catch(err => {
+  runWithRoleCheck().catch(err => {
     console.error('Sync script error:', err);
     process.exit(0);
   });

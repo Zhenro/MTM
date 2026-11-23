@@ -1,10 +1,13 @@
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 const SECRET_FILE = path.join(__dirname, '..', 'data', 'accounts.secret.json');
 const STATE_FILE = path.join(__dirname, '..', 'data', 'watchdog-state.json');
 const REMOTE_SYNC_URL = process.env.REMOTE_SYNC_URL || 'https://mtm-g18b.onrender.com';
 const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
+const IS_BACKUP_NODE = process.argv.includes('--backup') || process.env.NODE_ROLE === 'backup';
+const NODE_ID = `${os.hostname()}-${IS_BACKUP_NODE ? 'backup' : 'primary'}`;
 const DEFAULT_ALERTS_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3MzQ5MjQxODE1MjYzMjQyMC9mTGFVdHdfQmo3aHhaU0Y1cTUxUHlRN0FmOHlVN1AzWjZ5aGxXMFUwN3phOF9VWWZzSlZYNDctcWs1YkwyZ2N1YnVRRw==';
 const DEFAULT_BOARD_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3NDIyMTc5NDk5NzQ0MDY1NS9UZy1rSllOVnl5OFRhMzI5OENRU2NEd042ajNuSGlVQnB6MTdvVWFkZ21UQUFHX2NmQ0MwRzJ2Y1ZIbElCR1g2YWtlTw==';
 
@@ -274,7 +277,16 @@ async function sendUrgentDiscordAlert(webhookUrl, embed, mentionEveryone = true)
   }
 }
 
-async function pushLiveStatusToRender(statuses) {
+async function fetchRemoteLiveStatus() {
+  if (!REMOTE_SYNC_URL) return null;
+  try {
+    const res = await fetch(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/live-status`);
+    if (res.ok) return await res.json();
+  } catch (e) {}
+  return null;
+}
+
+async function pushLiveStatusToRender(statuses, liveMessageId) {
   if (!REMOTE_SYNC_URL) return;
   try {
     const res = await fetch(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/live-status`, {
@@ -285,6 +297,8 @@ async function pushLiveStatusToRender(statuses) {
       },
       body: JSON.stringify({
         adminPin: ADMIN_PIN,
+        nodeId: NODE_ID,
+        liveMessageId,
         checkedAt: new Date().toISOString(),
         statuses
       })
@@ -307,6 +321,22 @@ async function runCheckCycle() {
 
     const prevState = loadState();
     const intervalSec = Math.max(20, cfg.pollIntervalSeconds || 30);
+
+    // FAILOVER LEADER CHECK: Check Render's /api/live-status to share liveMessageId and avoid running simultaneously when Primary is alive
+    const remoteLive = await fetchRemoteLiveStatus();
+    if (remoteLive && remoteLive.liveMessageId && !prevState.liveMessageId) {
+      prevState.liveMessageId = remoteLive.liveMessageId;
+    }
+
+    if (IS_BACKUP_NODE && remoteLive && remoteLive.checkedAt && remoteLive.nodeId && remoteLive.nodeId !== NODE_ID) {
+      const ageSec = (Date.now() - new Date(remoteLive.checkedAt).getTime()) / 1000;
+      if (ageSec < 75) {
+        const timeStr = new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        console.log(`[${timeStr}] 💤 Standby (Backup): PC Principal (${remoteLive.nodeId}) activa hace ${Math.round(ageSec)}s. Esperando...`);
+        return;
+      }
+      console.log(`⚡ FAILOVER ACTIVADO: PC Principal inactiva hace ${Math.round(ageSec)}s. Tomando control desde Backup (${NODE_ID})!`);
+    }
 
     // Query all 5 accounts concurrently (using persistent PHPSESSID cookies — super fast, <1s total!)
     const results = await Promise.all(
@@ -457,7 +487,7 @@ async function runCheckCycle() {
       vipHoursLeft: r.vipHoursLeft,
       checkedAt: r.checkedAt
     }));
-    await pushLiveStatusToRender(sanitized);
+    await pushLiveStatusToRender(sanitized, liveMessageId);
 
     const timeStr = new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     console.log(`[${timeStr}] Live Check (${results.filter(r => r.online).length}/${results.length} Online): ${results.map(r => `${r.character}:${r.statusText}(${r.server})`).join(' | ')}`);
