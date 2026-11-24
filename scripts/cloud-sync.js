@@ -14,7 +14,8 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
 const WATCHED_PVP_PARTIES = [
   { group: '⚔️ Party Rival', members: ['YABUSA', 'Naranja02', 'MAYLEN', 'Antimather', 'SMILLERS'] },
   { group: '🎯 Party 3', members: ['Th4natos', 'BICHOTAx', 'GALACTUS', 'MiaElf', 'Uzumaki'] },
-  { group: '🎯 Party 4', members: ['Emito', 'DrHouse', 'Araqiel', 'ShukaKu', 'heydeNz'] }
+  { group: '🎯 Party 4', members: ['Emito', 'DrHouse', 'Araqiel', 'ShukaKu', 'heydeNz'] },
+  { group: '🎯 Party 5', members: ['SeitanMoon', 'VanessaLEM', 'xXCaRLoXx', 'NECROSIS', 'DmMakenso'] }
 ];
 
 function loadPvpRadarState() {
@@ -123,39 +124,19 @@ async function checkPvpRadar() {
       console.log(`🗺️  PvP Radar synced ${locations.length} rival locations to Render (Cut: ${cutTime})`);
     } catch (e) {}
 
-    // Fire Discord Alarm ONLY if 1+ watched rivals entered a PvP server (MTM-1, MTM-2, MTM-3)
+    // Fire minimal, precise Discord PvP Alert ONLY if 1+ watched rivals entered MTM-1, MTM-2, or MTM-3
     if (newlyEnteredPvp.length > 0 && DISCORD_WEBHOOK_URL) {
-      const grouped = new Map();
-      for (const item of newlyEnteredPvp) {
-        if (!grouped.has(item.group)) grouped.set(item.group, []);
-        grouped.get(item.group).push(item);
-      }
-
-      const fields = [];
-      for (const [grpName, items] of grouped.entries()) {
-        const lines = items.map(it =>
-          `• **${it.name}** $\\rightarrow$ 🔴 **\`${it.server}\`** | Mapa: **\`${it.map}\`** *(antes: ${it.prevSrv})*`
-        );
-        fields.push({
-          name: `${grpName} (${items.length} en PvP)`,
-          value: lines.map(l => l.replace('$\\rightarrow$', '→')).join('\n')
-        });
-      }
+      const alertLines = newlyEnteredPvp.map(it =>
+        `• **${it.name}** → 🔴 **${it.server}** | Mapa: **${it.map}**`
+      );
+      const messageContent = `@here\n⚔️ **¡ALERTA PvP! RIVALES DETECTADOS EN SERVIDOR PvP**\n${alertLines.join('\n')}`;
 
       const dRes = await fetch(DISCORD_WEBHOOK_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          username: '⚔️ MU Radar PvP (MTM 1-2-3)',
-          content: '@here ⚔️ **¡ALERTA PvP! RIVALES DETECTADOS EN SERVIDOR PvP (EXP AUMENTADA)**',
-          embeds: [{
-            title: `🔴 RADAR PvP — COMPETIDORES EN SERVIDOR PvP`,
-            color: 0xdc2626,
-            description: `Corte de Ubicaciones: **\`${cutTime}\`** • Servidores vigilados: \`MTM-1\`, \`MTM-2\`, \`MTM-3\``,
-            fields,
-            footer: { text: 'MU Radar PvP • Party Rival + Party 3 + Party 4' },
-            timestamp: new Date().toISOString()
-          }]
+          username: '⚔️ MU Radar PvP',
+          content: messageContent
         })
       });
       console.log(`🚨 PvP Radar Discord Alert sent (${newlyEnteredPvp.length} rivals in PvP)! Status:`, dRes.status);
@@ -386,6 +367,7 @@ async function run() {
       if (dash.partyIntel.rivalPartyBaseDelta > 0) lines.push(`**Base + Lureo Rival (+${dash.partyIntel.rivalPartyBaseDelta.toFixed(2)}%)**`);
       if (dash.partyIntel.party3BaseDelta > 0) lines.push(`**Base + Lureo Party 3 (+${dash.partyIntel.party3BaseDelta.toFixed(2)}%)**`);
       if (dash.partyIntel.party4BaseDelta > 0) lines.push(`**Base + Lureo Party 4 (+${dash.partyIntel.party4BaseDelta.toFixed(2)}%)**`);
+      if (dash.partyIntel.party5BaseDelta > 0) lines.push(`**Base + Lureo Party 5 (+${dash.partyIntel.party5BaseDelta.toFixed(2)}%)**`);
       if (lines.length > 0) {
         intelSummary = '\n' + lines.join('\n');
       }

@@ -45,6 +45,7 @@ const CLASSES = [
 const FIXED_PARTY = ['aikoMe', 'AlcheFirex', 'LegnarDL', 'RuneLayz', 'Lockwood'];
 const PARTY_3 = ['Th4natos', 'BICHOTAx', 'GALACTUS', 'MiaElf', 'Uzumaki'];
 const PARTY_4 = ['Emito', 'DrHouse', 'Araqiel', 'ShukaKu', 'heydeNz'];
+const PARTY_5 = ['SeitanMoon', 'VanessaLEM', 'xXCaRLoXx', 'NECROSIS', 'DmMakenso'];
 const FIXED_TARGET_LEVEL = 1800;
 const FIXED_START_LEVEL = 1750;
 // Encoded in Base64 so GitHub's public secret scanner doesn't auto-revoke the Discord webhook on push
@@ -418,6 +419,7 @@ function buildTacticalDiscordPayload(dash, config, alerts = []) {
     if (dash.partyIntel.rivalPartyBaseDelta > 0) lines.push(`**Base + Lureo Rival (+${dash.partyIntel.rivalPartyBaseDelta.toFixed(2)}%)**`);
     if (dash.partyIntel.party3BaseDelta > 0) lines.push(`**Base + Lureo Party 3 (+${dash.partyIntel.party3BaseDelta.toFixed(2)}%)**`);
     if (dash.partyIntel.party4BaseDelta > 0) lines.push(`**Base + Lureo Party 4 (+${dash.partyIntel.party4BaseDelta.toFixed(2)}%)**`);
+    if (dash.partyIntel.party5BaseDelta > 0) lines.push(`**Base + Lureo Party 5 (+${dash.partyIntel.party5BaseDelta.toFixed(2)}%)**`);
     if (lines.length > 0) {
       intelSummary = '\n' + lines.join('\n');
     }
@@ -1036,32 +1038,36 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
     };
   });
 
-  // --- MULTI-PARTY (PARTY 1, RIVAL PARTY 2, PARTY 3, PARTY 4): LUREO & BOL INTELLIGENCE ENGINE ---
+  // --- MULTI-PARTY (PARTY 1, RIVAL PARTY 2, PARTY 3, PARTY 4, PARTY 5): LUREO & BOL INTELLIGENCE ENGINE ---
   const partyKeys = config.party.map(n => n.toLowerCase());
   const rivalKeys = config.rivals.map(n => n.toLowerCase());
   const party3Keys = PARTY_3.map(n => n.toLowerCase());
   const party4Keys = PARTY_4.map(n => n.toLowerCase());
+  const party5Keys = PARTY_5.map(n => n.toLowerCase());
 
   const party3Set = new Set(party3Keys);
   const party4Set = new Set(party4Keys);
+  const party5Set = new Set(party5Keys);
 
-  // 1. Current cut baselines (Lureo base speed without Bol for each of the 4 parties)
+  // 1. Current cut baselines (Lureo base speed without Bol for each of the 5 parties)
   const myPartyDeltas = enrichedPlayers.filter(p => p.isParty).map(p => p.lastDeltaExp);
   const rivalPartyDeltas = enrichedPlayers.filter(p => p.isRival).map(p => p.lastDeltaExp);
   const party3Deltas = enrichedPlayers.filter(p => party3Set.has(p.name.toLowerCase())).map(p => p.lastDeltaExp);
   const party4Deltas = enrichedPlayers.filter(p => party4Set.has(p.name.toLowerCase())).map(p => p.lastDeltaExp);
+  const party5Deltas = enrichedPlayers.filter(p => party5Set.has(p.name.toLowerCase())).map(p => p.lastDeltaExp);
 
   const myPartyBaseDelta = computeGroupBaselineDelta(myPartyDeltas) || 0;
   const rivalPartyBaseDelta = computeGroupBaselineDelta(rivalPartyDeltas) || 0;
   const party3BaseDelta = computeGroupBaselineDelta(party3Deltas) || 0;
   const party4BaseDelta = computeGroupBaselineDelta(party4Deltas) || 0;
+  const party5BaseDelta = computeGroupBaselineDelta(party5Deltas) || 0;
 
   let lureoAdvantagePct = null;
   if (myPartyBaseDelta > 0 && rivalPartyBaseDelta > 0) {
     lureoAdvantagePct = Number((((myPartyBaseDelta - rivalPartyBaseDelta) / rivalPartyBaseDelta) * 100).toFixed(1));
   }
 
-  // 2. Historical Bol Counter across all recorded SINGLE-HOUR cuts (for all 4 parties)
+  // 2. Historical Bol Counter across all recorded SINGLE-HOUR cuts (for all 5 parties)
   const bolHistoryCount = {};
   const bolHistoryLastTier = {};
 
@@ -1069,7 +1075,8 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
     { keys: partyKeys, name: 'Party 1' },
     { keys: rivalKeys, name: 'Party 2 (Rival)' },
     { keys: party3Keys, name: 'Party 3' },
-    { keys: party4Keys, name: 'Party 4' }
+    { keys: party4Keys, name: 'Party 4' },
+    { keys: party5Keys, name: 'Party 5' }
   ];
 
   for (let i = 1; i < uniqueSnapshots.length; i++) {
@@ -1106,6 +1113,7 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
     const key = p.name.toLowerCase();
     p.isParty3 = party3Set.has(key);
     p.isParty4 = party4Set.has(key);
+    p.isParty5 = party5Set.has(key);
 
     let groupBase = rivalPartyBaseDelta;
     if (p.isParty) {
@@ -1120,6 +1128,9 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
     } else if (p.isParty4) {
       groupBase = party4BaseDelta;
       p.partyGroupLabel = 'Party 4';
+    } else if (p.isParty5) {
+      groupBase = party5BaseDelta;
+      p.partyGroupLabel = 'Party 5';
     } else {
       p.partyGroupLabel = null;
     }
@@ -1184,6 +1195,7 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
   const rivalPartyMembers = competitors.filter(c => c.isRival);
   const party3Members = enrichedPlayers.filter(p => p.isParty3);
   const party4Members = enrichedPlayers.filter(p => p.isParty4);
+  const party5Members = enrichedPlayers.filter(p => p.isParty5);
 
   const myPartyAvgDelta = myPartyDeltas.length > 0
     ? Number((myPartyDeltas.reduce((a, b) => a + b, 0) / myPartyDeltas.length).toFixed(2))
@@ -1197,6 +1209,7 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
     rivalPartyBaseDelta,
     party3BaseDelta,
     party4BaseDelta,
+    party5BaseDelta,
     myPartyAvgDelta,
     rivalPartyAvgDelta,
     lureoAdvantagePct,
@@ -1204,11 +1217,16 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
     activeRivalBols: rivalPartyMembers.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol })),
     activeParty3Bols: party3Members.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol })),
     activeParty4Bols: party4Members.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol })),
+    activeParty5Bols: party5Members.filter(p => p.activeBol).map(p => ({ name: p.name, ...p.activeBol })),
     party3Members: party3Members.map(p => ({
       name: p.name, raceRank: p.raceRank, totalLevel: p.totalLevel, masterExp: p.masterExp,
       lastDeltaExp: p.lastDeltaExp, activeBol: p.activeBol, bolsUsedCount: p.bolsUsedCount
     })),
     party4Members: party4Members.map(p => ({
+      name: p.name, raceRank: p.raceRank, totalLevel: p.totalLevel, masterExp: p.masterExp,
+      lastDeltaExp: p.lastDeltaExp, activeBol: p.activeBol, bolsUsedCount: p.bolsUsedCount
+    })),
+    party5Members: party5Members.map(p => ({
       name: p.name, raceRank: p.raceRank, totalLevel: p.totalLevel, masterExp: p.masterExp,
       lastDeltaExp: p.lastDeltaExp, activeBol: p.activeBol, bolsUsedCount: p.bolsUsedCount
     }))
