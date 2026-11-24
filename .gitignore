@@ -3,5 +3,6 @@ node_modules/
 data/config.json
 data/accounts.secret.json
 data/watchdog-state.json
+data/pvp-radar-state.json
 *.log
 .DS_Store

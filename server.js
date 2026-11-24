@@ -961,6 +961,8 @@ function buildDashboardData() {
   }
 
   const classCounters = {};
+const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
+
   const enrichedPlayers = rawPlayers.map((p, idx) => {
     const key = p.name.toLowerCase();
     const isParty = partySet.has(key);
@@ -969,6 +971,13 @@ function buildDashboardData() {
     const cat = p.category || '-';
     classCounters[cat] = (classCounters[cat] || 0) + 1;
     const trueClassRank = classCounters[cat];
+
+    const locInfo = history.rivalLocations && history.rivalLocations.byChar
+      ? history.rivalLocations.byChar[key]
+      : null;
+    const currentServer = locInfo ? locInfo.server : null;
+    const currentMap = locInfo ? locInfo.map : null;
+    const isInPvpServer = Boolean(currentServer && PVP_SERVERS.has(currentServer.toUpperCase()));
 
     const prevData = prevSnap && prevSnap.players ? prevSnap.players[key] : null;
     const firstData = firstSnap && firstSnap.players ? firstSnap.players[key] : null;
@@ -1020,7 +1029,10 @@ function buildDashboardData() {
       remainingExpPoints,
       raceProgressPct,
       etaTargetHours,
-      isStagnant
+      isStagnant,
+      currentServer,
+      currentMap,
+      isInPvpServer
     };
   });
 
@@ -1254,7 +1266,8 @@ function buildDashboardData() {
       lastFetchSource: history.lastFetchSource || 'seed',
       snapshotCount: uniqueSnapshots.length,
       totalTrackedPlayers: Math.min(TOP_LIMIT, enrichedPlayers.length),
-      liveStatusCheckedAt: history.liveStatus ? history.liveStatus.checkedAt : null
+      liveStatusCheckedAt: history.liveStatus ? history.liveStatus.checkedAt : null,
+      locationsCutTime: history.rivalLocations ? history.rivalLocations.cutTime : null
     },
     partyIntel,
     partyMembers,
@@ -1430,6 +1443,48 @@ const server = http.createServer(async (req, res) => {
         broadcastSSE('update', { state });
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: true, liveMessageId: history.liveStatus.liveMessageId }));
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
+  if (urlObj.pathname === '/api/rival-locations' && req.method === 'POST') {
+    let body = '';
+    req.on('data', chunk => body += chunk);
+    req.on('end', () => {
+      try {
+        const incoming = JSON.parse(body);
+        const pin = incoming.adminPin || req.headers['x-admin-pin'] || '';
+        if (ADMIN_PIN && String(pin) !== String(ADMIN_PIN)) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, error: 'Invalid PIN' }));
+        }
+        const history = loadHistory();
+        const byChar = {};
+        for (const loc of (incoming.locations || [])) {
+          if (loc.name) {
+            byChar[loc.name.toLowerCase()] = {
+              name: loc.name,
+              server: loc.server,
+              map: loc.map,
+              partyGroup: loc.partyGroup || null,
+              isPvp: Boolean(loc.isPvp)
+            };
+          }
+        }
+        history.rivalLocations = {
+          cutTime: incoming.cutTime || null,
+          checkedAt: new Date().toISOString(),
+          byChar
+        };
+        saveHistory(history);
+        const state = buildDashboardData();
+        broadcastSSE('update', { state });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true }));
       } catch (e) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: e.message }));

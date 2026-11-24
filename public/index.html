@@ -781,6 +781,12 @@
           ? `<span class="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 mono" title="Cortes históricos con Bol detectado">🧪 ${r.bolsUsedCount}x</span>`
           : '';
 
+        const locBadge = r.currentServer
+          ? (r.isInPvpServer
+            ? `<span class="text-[10px] px-1.5 py-0.2 rounded bg-red-600/30 text-red-300 border border-red-500/60 font-extrabold animate-pulse mono" title="¡EN SERVIDOR PvP! Mapa: ${r.currentMap || '-'}">⚔️ PvP ${r.currentServer}</span>`
+            : `<span class="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700 mono" title="Mapa: ${r.currentMap || '-'}">${r.currentServer}</span>`)
+          : '';
+
         return `
           <tr class="hover:bg-slate-800/40 transition">
             <td class="py-2.5 px-2 font-bold mono text-slate-300">#${r.raceRank}</td>
@@ -789,8 +795,9 @@
                 <a href="${r.profileUrl}" target="_blank" class="hover:text-indigo-400">${r.name}</a>
                 ${r.isRival ? '<span class="text-[10px] px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">Vigilado</span>' : ''}
                 ${bolHistBadge}
+                ${locBadge}
               </div>
-              <div class="text-[11px] text-slate-400">${r.className}</div>
+              <div class="text-[11px] text-slate-400">${r.className}${r.currentMap ? ` • <span class="text-slate-300">${r.currentMap}</span>` : ''}</div>
             </td>
             <td class="py-2.5 px-2 mono font-bold text-white">${r.totalLevel}</td>
             <td class="py-2.5 px-2">
@@ -908,6 +915,12 @@
 
         const missingLvls = Math.max(0, target - p.score).toFixed(2);
 
+        const locTag = p.currentServer
+          ? (p.isInPvpServer
+            ? `<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-extrabold rounded bg-red-600/30 text-red-300 border border-red-500/60 animate-pulse mono" title="Mapa: ${p.currentMap || '-'}">⚔️ ${p.currentServer}</span>`
+            : `<span class="ml-1.5 px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-800 text-slate-300 border border-slate-700 mono" title="Mapa: ${p.currentMap || '-'}">${p.currentServer}</span>`)
+          : '';
+
         return `
           <tr class="${rowBg} transition">
             <td class="py-3 px-3 font-extrabold mono text-white">
@@ -917,6 +930,7 @@
             <td class="py-3 px-3 font-bold text-white">
               <a href="${p.profileUrl}" target="_blank" class="hover:underline">${p.name}</a>
               ${badge}
+              ${locTag}
             </td>
             <td class="py-3 px-3 text-slate-300">${p.className}</td>
             <td class="py-3 px-3 text-center">

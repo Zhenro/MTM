@@ -7,7 +7,163 @@ const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
 const DEFAULT_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3MzQ5MjQxODE1MjYzMjQyMC9mTGFVdHdfQmo3aHhaU0Y1cTUxUHlRN0FmOHlVN1AzWjZ5aGxXMFUwN3phOF9VWWZzSlZYNDctcWs1YkwyZ2N1YnVRRw==';
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || Buffer.from(DEFAULT_WEBHOOK_B64, 'base64').toString('utf8');
 const LOCAL_HISTORY_FILE = path.join(__dirname, '..', 'data', 'history.json');
+const PVP_STATE_FILE = path.join(__dirname, '..', 'data', 'pvp-radar-state.json');
 let lastSentDiscordCut = null;
+
+const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
+const WATCHED_PVP_PARTIES = [
+  { group: '⚔️ Party Rival', members: ['YABUSA', 'Naranja02', 'MAYLEN', 'Antimather', 'SMILLERS'] },
+  { group: '🎯 Party 3', members: ['Th4natos', 'BICHOTAx', 'GALACTUS', 'MiaElf', 'Uzumaki'] },
+  { group: '🎯 Party 4', members: ['Emito', 'DrHouse', 'Araqiel', 'ShukaKu', 'heydeNz'] }
+];
+
+function loadPvpRadarState() {
+  if (!fs.existsSync(PVP_STATE_FILE)) return { lastCut: null, prevServers: {} };
+  try {
+    return JSON.parse(fs.readFileSync(PVP_STATE_FILE, 'utf8'));
+  } catch (e) {
+    return { lastCut: null, prevServers: {} };
+  }
+}
+
+function savePvpRadarState(st) {
+  fs.writeFileSync(PVP_STATE_FILE, JSON.stringify(st, null, 2));
+}
+
+async function checkPvpRadar() {
+  try {
+    const res = await fetch('https://webx.muthematrix.com/rankings/onlineplayers/', {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+      }
+    });
+    if (!res.ok) return;
+    const html = await res.text();
+    const cutMatch = html.match(/Ultima Actualizacion\s*@\s*([^<]+)/i);
+    const cutTime = cutMatch ? cutMatch[1].trim() : null;
+    if (!cutTime) return;
+
+    const prevState = loadPvpRadarState();
+    if (prevState.lastCut === cutTime) {
+      return; // OnlinePlayers cut hasn't changed yet
+    }
+
+    const memberToGroup = new Map();
+    for (const grp of WATCHED_PVP_PARTIES) {
+      for (const m of grp.members) {
+        memberToGroup.set(m.toLowerCase(), { canonicalName: m, group: grp.group });
+      }
+    }
+
+    const locations = [];
+    const newServers = {};
+    const newlyEnteredPvp = []; // Players who JUST entered MTM-1, MTM-2, or MTM-3 (or switched to a different PvP server)
+
+    const rowRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+    let rMatch;
+    while ((rMatch = rowRegex.exec(html)) !== null) {
+      const tds = [];
+      const tdRegex = /<td[^>]*>([\s\S]*?)<\/td>/gi;
+      let tdMatch;
+      while ((tdMatch = tdRegex.exec(rMatch[1])) !== null) {
+        tds.push(tdMatch[1].replace(/<[^>]+>/g, '').trim());
+      }
+      if (tds.length >= 9) {
+        const name = tds[1];
+        const info = memberToGroup.get(name.toLowerCase());
+        if (info) {
+          const map = tds[7];
+          const server = tds[8];
+          const isPvp = PVP_SERVERS.has(server.toUpperCase());
+          const key = name.toLowerCase();
+          newServers[key] = server;
+
+          locations.push({
+            name: info.canonicalName,
+            partyGroup: info.group,
+            map,
+            server,
+            isPvp
+          });
+
+          const prevSrv = prevState.prevServers ? prevState.prevServers[key] : null;
+          const wasInSamePvp = prevSrv && prevSrv.toUpperCase() === server.toUpperCase();
+          if (isPvp && !wasInSamePvp) {
+            newlyEnteredPvp.push({
+              name: info.canonicalName,
+              group: info.group,
+              map,
+              server,
+              prevSrv: prevSrv || 'Desconocido'
+            });
+          }
+        }
+      }
+    }
+
+    if (locations.length === 0) return;
+
+    // Persist new cut state
+    savePvpRadarState({
+      lastCut: cutTime,
+      prevServers: newServers
+    });
+
+    // Push live rival server/map locations to Render web dashboard
+    try {
+      await fetch(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/rival-locations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Pin': ADMIN_PIN },
+        body: JSON.stringify({
+          adminPin: ADMIN_PIN,
+          cutTime,
+          locations
+        })
+      });
+      console.log(`🗺️  PvP Radar synced ${locations.length} rival locations to Render (Cut: ${cutTime})`);
+    } catch (e) {}
+
+    // Fire Discord Alarm ONLY if 1+ watched rivals entered a PvP server (MTM-1, MTM-2, MTM-3)
+    if (newlyEnteredPvp.length > 0 && DISCORD_WEBHOOK_URL) {
+      const grouped = new Map();
+      for (const item of newlyEnteredPvp) {
+        if (!grouped.has(item.group)) grouped.set(item.group, []);
+        grouped.get(item.group).push(item);
+      }
+
+      const fields = [];
+      for (const [grpName, items] of grouped.entries()) {
+        const lines = items.map(it =>
+          `• **${it.name}** $\\rightarrow$ 🔴 **\`${it.server}\`** | Mapa: **\`${it.map}\`** *(antes: ${it.prevSrv})*`
+        );
+        fields.push({
+          name: `${grpName} (${items.length} en PvP)`,
+          value: lines.map(l => l.replace('$\\rightarrow$', '→')).join('\n')
+        });
+      }
+
+      const dRes = await fetch(DISCORD_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: '⚔️ MU Radar PvP (MTM 1-2-3)',
+          content: '@here ⚔️ **¡ALERTA PvP! RIVALES DETECTADOS EN SERVIDOR PvP (EXP AUMENTADA)**',
+          embeds: [{
+            title: `🔴 RADAR PvP — COMPETIDORES EN SERVIDOR PvP`,
+            color: 0xdc2626,
+            description: `Corte de Ubicaciones: **\`${cutTime}\`** • Servidores vigilados: \`MTM-1\`, \`MTM-2\`, \`MTM-3\``,
+            fields,
+            footer: { text: 'MU Radar PvP • Party Rival + Party 3 + Party 4' },
+            timestamp: new Date().toISOString()
+          }]
+        })
+      });
+      console.log(`🚨 PvP Radar Discord Alert sent (${newlyEnteredPvp.length} rivals in PvP)! Status:`, dRes.status);
+    }
+  } catch (err) {
+    console.warn('PvP Radar check error:', err.message);
+  }
+}
 
 const CLASSES = [
   'elf', 'alchemist', 'lord', 'rune', 'gladiator', 'crusader', 'knight',
@@ -302,6 +458,7 @@ async function runWithRoleCheck() {
       }
     } catch (e) {}
   }
+  await checkPvpRadar();
   await run();
 }
 
