@@ -1,5 +1,6 @@
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -393,6 +394,136 @@ function buildClassRankingsEmbeds(dash) {
   }
 
   return embeds;
+}
+
+// Discord Interactive Bot (HTTP Interactions API - Zero external dependencies)
+const DISCORD_APP_ID = process.env.DISCORD_APP_ID || '1574935235173425282';
+const DISCORD_PUBLIC_KEY = process.env.DISCORD_PUBLIC_KEY || '6883945143b203e70919998488055cd6a1b6d1f06d649241564d5dfa7e708c89';
+
+function verifyDiscordSignature(rawBodyBuffer, signatureHex, timestamp) {
+  if (!signatureHex || !timestamp || !DISCORD_PUBLIC_KEY) return false;
+  try {
+    // Wrap 32-byte raw Ed25519 public key into DER SubjectPublicKeyInfo format for Node's built-in crypto
+    const derPrefix = Buffer.from('302a300506032b6570032100', 'hex');
+    const pubKeyDer = Buffer.concat([derPrefix, Buffer.from(DISCORD_PUBLIC_KEY, 'hex')]);
+    const keyObject = crypto.createPublicKey({ key: pubKeyDer, format: 'der', type: 'spki' });
+    const message = Buffer.concat([Buffer.from(timestamp, 'utf8'), rawBodyBuffer]);
+    const signature = Buffer.from(signatureHex, 'hex');
+    return crypto.verify(null, message, keyObject, signature);
+  } catch (e) {
+    console.error('Discord signature verification error:', e.message);
+    return false;
+  }
+}
+
+function buildInteractiveClassRankingMessage(classIdOrIndex = 0) {
+  const dash = buildDashboardData();
+  const classTop10 = dash.classTop10 || {};
+  const totalPages = CLASS_DISCORD_META.length;
+
+  let pageIdx = 0;
+  if (typeof classIdOrIndex === 'number') {
+    pageIdx = ((classIdOrIndex % totalPages) + totalPages) % totalPages;
+  } else {
+    const foundIdx = CLASS_DISCORD_META.findIndex(c => c.id === classIdOrIndex);
+    pageIdx = foundIdx >= 0 ? foundIdx : 0;
+  }
+
+  const meta = CLASS_DISCORD_META[pageIdx];
+  const list = (classTop10[meta.id] || []).slice(0, 10);
+  const leader = list[0] || null;
+
+  const rows = list.map((p, i) => {
+    const pos = p.classRank || (i + 1);
+    const prefix = pos === 1 ? '+ ' : '  ';
+    const rk = `#${pos}`.padEnd(3, ' ');
+    const nm = (p.name || '').slice(0, 11).padEnd(11, ' ');
+    const lv = String(p.totalLevel);
+    const ex = `${(p.masterExp || 0).toFixed(2)}%`.padStart(6, ' ');
+
+    let diffStr = 'LÍDER (#1)';
+    if (pos > 1 && leader) {
+      const gapLvls = Math.max(0, leader.score - p.score);
+      if (gapLvls >= 1) {
+        diffStr = `-${gapLvls.toFixed(2)} lvls`;
+      } else {
+        diffStr = `-${(gapLvls * 100).toFixed(2)}%`;
+      }
+    }
+    return `${prefix}${rk} ${nm} ${lv}  ${ex}  ${diffStr}`;
+  });
+
+  const tableBlock = '```diff\n' +
+    '  Pos Personaje   Lvl   Exp %   Dif vs #1\n' +
+    '----------------------------------------------\n' +
+    (rows.length > 0 ? rows.join('\n') : '  Sin datos en esta raza todavía.') +
+    '\n```';
+
+  const prevIdx = (pageIdx - 1 + totalPages) % totalPages;
+  const nextIdx = (pageIdx + 1) % totalPages;
+
+  const selectOptions = CLASS_DISCORD_META.map((c, idx) => {
+    const cList = classTop10[c.id] || [];
+    const topName = cList[0] ? `#1 ${cList[0].name} (${cList[0].totalLevel})` : 'Sin datos';
+    const cleanLabel = c.title.replace(/^[^\s]+\s+/, '');
+    return {
+      label: cleanLabel,
+      value: String(idx),
+      description: topName.slice(0, 50),
+      default: idx === pageIdx
+    };
+  });
+
+  return {
+    embeds: [
+      {
+        title: `RANKING RAZA vs RAZA — ${meta.title.toUpperCase()}`,
+        color: 0x10b981,
+        description: `Corte Oficial: **\`${dash.meta.lastWebUpdate || 'En Vivo'}\`**\n${tableBlock}`,
+        footer: {
+          text: `Página ${pageIdx + 1} de ${totalPages} • Top 10 ${meta.title.replace(/^[^\s]+\s+/, '')} • Diferencia exacta vs #1`
+        },
+        timestamp: new Date().toISOString()
+      }
+    ],
+    components: [
+      {
+        type: 1, // Action Row (Buttons)
+        components: [
+          {
+            type: 2,
+            style: 2, // Secondary gray button
+            emoji: { name: '◀️' },
+            custom_id: `class_page_${prevIdx}`
+          },
+          {
+            type: 2,
+            style: 1, // Primary blue button
+            emoji: { name: '▶️' },
+            custom_id: `class_page_${nextIdx}`
+          },
+          {
+            type: 2,
+            style: 2,
+            label: 'Actualizar',
+            emoji: { name: '🔄' },
+            custom_id: `class_refresh_${pageIdx}`
+          }
+        ]
+      },
+      {
+        type: 1, // Action Row (Select Menu)
+        components: [
+          {
+            type: 3, // String Select Menu
+            custom_id: 'class_select_menu',
+            placeholder: `Elegir Raza (${meta.title})`,
+            options: selectOptions
+          }
+        ]
+      }
+    ]
+  };
 }
 
 function buildTacticalDiscordPayload(dash, config, alerts = []) {
@@ -1306,6 +1437,75 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
     return res.end();
+  }
+
+  // Discord HTTP Interactions Endpoint (Slash Command /razas + Pagination Buttons + Class Select Menu)
+  if (urlObj.pathname === '/api/discord/interactions' && req.method === 'POST') {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      try {
+        const rawBody = Buffer.concat(chunks);
+        const signature = req.headers['x-signature-ed25519'];
+        const timestamp = req.headers['x-signature-timestamp'];
+
+        if (!verifyDiscordSignature(rawBody, signature, timestamp)) {
+          res.writeHead(401, { 'Content-Type': 'text/plain' });
+          return res.end('Invalid request signature');
+        }
+
+        const interaction = JSON.parse(rawBody.toString('utf8'));
+
+        // Type 1: Discord Endpoint Verification PING
+        if (interaction.type === 1) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ type: 1 }));
+        }
+
+        // Type 2: Application Command (/razas)
+        if (interaction.type === 2) {
+          const optClass = interaction.data && interaction.data.options && interaction.data.options[0]
+            ? interaction.data.options[0].value
+            : 0;
+          const msgData = buildInteractiveClassRankingMessage(optClass);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            type: 4, // CHANNEL_MESSAGE_WITH_SOURCE
+            data: msgData
+          }));
+        }
+
+        // Type 3: Message Component (Buttons ◀️ ▶️ 🔄 or Select Menu)
+        if (interaction.type === 3) {
+          const customId = (interaction.data && interaction.data.custom_id) || '';
+          let targetIdx = 0;
+
+          if (customId.startsWith('class_page_')) {
+            targetIdx = parseInt(customId.replace('class_page_', ''), 10) || 0;
+          } else if (customId.startsWith('class_refresh_')) {
+            targetIdx = parseInt(customId.replace('class_refresh_', ''), 10) || 0;
+          } else if (customId === 'class_select_menu') {
+            const selectedVal = interaction.data.values && interaction.data.values[0];
+            targetIdx = parseInt(selectedVal, 10) || 0;
+          }
+
+          const msgData = buildInteractiveClassRankingMessage(targetIdx);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({
+            type: 7, // UPDATE_MESSAGE (edits the same table in-place!)
+            data: msgData
+          }));
+        }
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ type: 1 }));
+      } catch (e) {
+        console.error('Discord interaction handler error:', e);
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: e.message }));
+      }
+    });
+    return;
   }
 
   if (urlObj.pathname === '/api/health' && req.method === 'GET') {
