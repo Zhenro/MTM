@@ -887,6 +887,7 @@ async function scrapeAllRankings(forceFull = false) {
     // SMART POLLING STEP 2: Fetch remaining 15 classes with Priority Classes FIRST (alchemist, lord, rune, gladiator)
     const playerMap = new Map();
     const fetchedCategories = new Set();
+    const classCutTimes = { elf: detectedWebUpdate };
     if (probeParsed.players.length > 0) {
       fetchedCategories.add('elf');
       for (const p of probeParsed.players) {
@@ -926,6 +927,7 @@ async function scrapeAllRankings(forceFull = false) {
         const res = results[j];
         if (res.players.length > 0) {
           fetchedCategories.add(cat);
+          if (res.webUpdateTime) classCutTimes[cat] = res.webUpdateTime;
           for (const p of res.players) {
             playerMap.set(p.name.toLowerCase(), p);
           }
@@ -934,6 +936,19 @@ async function scrapeAllRankings(forceFull = false) {
       if (i + 2 < priorityOrder.length) {
         await new Promise(r => setTimeout(r, 350));
       }
+    }
+
+    const criticalClasses = ['elf', 'alchemist', 'lord', 'rune', 'gladiator', 'crusader'];
+    const staleCats = criticalClasses.filter(c => history.lastWebUpdate && classCutTimes[c] === history.lastWebUpdate);
+    if (!forceFull && staleCats.length > 0) {
+      isScraping = false;
+      return {
+        status: 'waiting_staggered_cache',
+        recordedSnapshot: false,
+        webUpdateTime: history.lastWebUpdate,
+        totalPlayers: (history.latestPlayers || []).length,
+        message: `Esperando actualización de caché en razas: ${staleCats.join(', ')}`
+      };
     }
 
     const allPlayers = Array.from(playerMap.values());

@@ -366,9 +366,10 @@ async function run() {
     return;
   }
 
-  // 2. New cut detected! Fetch remaining 15 classes politely
+  // 2. New cut detected on 'elf'! Fetch remaining 15 classes politely AND verify their cut timestamps match
   const map = new Map();
   const fetchedClasses = new Set(['elf']);
+  const classCutTimes = { elf: officialCut };
   for (const pl of probeParsed.players) map.set(pl.name.toLowerCase(), pl);
 
   for (const c of CLASSES.slice(1)) {
@@ -382,6 +383,7 @@ async function run() {
         const p = parseClassHtml(t, c);
         if (p.players.length > 0) {
           fetchedClasses.add(c);
+          if (p.webUpdateTime) classCutTimes[c] = p.webUpdateTime;
           for (const pl of p.players) map.set(pl.name.toLowerCase(), pl);
           break;
         }
@@ -391,10 +393,20 @@ async function run() {
   }
 
   console.log(`Fetched ${fetchedClasses.size}/16 classes.`);
-  const required = ['elf', 'alchemist', 'lord', 'rune', 'gladiator'];
+  const required = ['elf', 'alchemist', 'lord', 'rune', 'gladiator', 'crusader'];
   const missingReq = required.filter(c => !fetchedClasses.has(c));
   if (missingReq.length > 0 || fetchedClasses.size < 14) {
     console.log(`Aborting cut update: incomplete class scan (missing: ${missingReq.join(', ')})`);
+    return;
+  }
+
+  // CRITICAL TIMESTAMP SYNC GUARD:
+  // ImperiaMuCMS regenerates class ranking caches staggered by a few minutes (e.g. elf updates to 00:00 while
+  // alchemist/crusader/lwizard are still cached at 22:55). If ANY critical class still shows the OLD cut time,
+  // wait for the next 3-minute cycle until MTM finishes regenerating all class caches!
+  const staleClasses = required.filter(c => currentKnownCut && classCutTimes[c] === currentKnownCut);
+  if (staleClasses.length > 0) {
+    console.log(`⏳ MTM sigue regenerando cachés: ${staleClasses.join(', ')} aún están en el corte viejo (${currentKnownCut}) mientras 'elf' ya pasó a ${officialCut}. Esperando próximo ciclo para no reportar falsos 0.00%...`);
     return;
   }
 
