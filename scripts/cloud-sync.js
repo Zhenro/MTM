@@ -10,6 +10,14 @@ const LOCAL_HISTORY_FILE = path.join(__dirname, '..', 'data', 'history.json');
 const PVP_STATE_FILE = path.join(__dirname, '..', 'data', 'pvp-radar-state.json');
 
 let lastSentDiscordCut = null;
+let firstSeenNewCutValue = null;
+let firstSeenNewCutAt = 0;
+let isCycleRunning = false;
+
+function log(msg) {
+  const ts = new Date().toLocaleTimeString('es-CO', { hour12: false });
+  console.log(`[${ts}] ${msg}`);
+}
 
 const FIXED_PARTY = ['aikoMe', 'AlcheFirex', 'LegnarDL', 'RuneLayz', 'Lockwood'];
 const PARTY_RIVAL = ['YABUSA', 'Naranja02', 'MAYLEN', 'Antimather', 'SMILLERS'];
@@ -251,12 +259,22 @@ function computeLocalDashboardState(topPlayers, prevSnap, currCutTime) {
   };
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // --- PvP RADAR (MTM-1, MTM-2, MTM-3) ---
 async function checkPvpRadar() {
   try {
-    const res = await fetch('https://webx.muthematrix.com/rankings/onlineplayers/', {
+    const res = await fetchWithTimeout('https://webx.muthematrix.com/rankings/onlineplayers/', {
       headers: { 'User-Agent': UA }
-    });
+    }, 15000);
     if (!res.ok) return;
     const html = await res.text();
     const cutMatch = html.match(/Ultima Actualizacion\s*@\s*([^<]+)/i);
@@ -327,18 +345,18 @@ async function checkPvpRadar() {
       );
       const messageContent = `@here\n⚔️ **¡ALERTA PvP! RIVALES DETECTADOS EN SERVIDOR PvP**\n${alertLines.join('\n')}`;
 
-      const dRes = await fetch(DISCORD_WEBHOOK_URL, {
+      const dRes = await fetchWithTimeout(DISCORD_WEBHOOK_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: '⚔️ MU Radar PvP',
           content: messageContent
         })
-      });
-      console.log(`🚨 PvP Radar Discord Alert sent (${newlyEnteredPvp.length} rivals in PvP)! Status:`, dRes.status);
+      }, 15000);
+      log(`🚨 PvP Radar Discord Alert sent (${newlyEnteredPvp.length} rivals in PvP)! Status: ${dRes.status}`);
     }
   } catch (err) {
-    console.warn('PvP Radar check error:', err.message);
+    log(`⚠️ PvP Radar check error: ${err.message}`);
   }
 }
 
@@ -348,22 +366,26 @@ async function run() {
   const currentKnownCut = localHist.lastWebUpdate;
 
   // 1. Lightweight single-class probe ('elf') to check if MTM published a new hourly cut
-  const probeRes = await fetch('https://webx.muthematrix.com/rankings/characters/class/elf/', {
+  const probeRes = await fetchWithTimeout('https://webx.muthematrix.com/rankings/characters/class/elf/', {
     headers: { 'User-Agent': UA }
-  });
+  }, 15000);
   const probeHtml = await probeRes.text();
   const probeParsed = parseClassHtml(probeHtml, 'elf');
   const officialCut = probeParsed.webUpdateTime;
 
   if (!officialCut || probeParsed.players.length === 0) {
-    console.log('Official probe returned 0 players (Cloudflare challenge). Waiting next cycle.');
+    log('⚠️ Official probe returned 0 players (Cloudflare/red). Reintentando en el próximo ciclo.');
     return;
   }
 
-  console.log(`Local cut: ${currentKnownCut || 'none'} | Official MTM cut: ${officialCut}`);
-  if (currentKnownCut && currentKnownCut === officialCut) {
-    console.log('Already up to date! Nothing to send.');
+  log(`Local cut: ${currentKnownCut || 'none'} | Official MTM cut: ${officialCut}`);
+  const alreadyDelivered = (currentKnownCut === officialCut) && (localHist.lastDiscordNotifiedCut === officialCut);
+  if (alreadyDelivered) {
+    log('Al día. Sin cambios nuevos.');
     return;
+  }
+  if (currentKnownCut === officialCut && localHist.lastDiscordNotifiedCut !== officialCut) {
+    log(`🔁 Reintentando envío pendiente a Discord para el corte ${officialCut}...`);
   }
 
   // 2. New cut detected on 'elf'! Fetch remaining 15 classes politely AND verify their cut timestamps match
@@ -376,9 +398,9 @@ async function run() {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         if (attempt > 0) await new Promise(res => setTimeout(res, 600 * attempt));
-        const r = await fetch(`https://webx.muthematrix.com/rankings/characters/class/${c}/`, {
+        const r = await fetchWithTimeout(`https://webx.muthematrix.com/rankings/characters/class/${c}/`, {
           headers: { 'User-Agent': UA }
-        });
+        }, 12000);
         const t = await r.text();
         const p = parseClassHtml(t, c);
         if (p.players.length > 0) {
@@ -392,23 +414,38 @@ async function run() {
     await new Promise(res => setTimeout(res, 250));
   }
 
-  console.log(`Fetched ${fetchedClasses.size}/16 classes.`);
+  log(`Fetched ${fetchedClasses.size}/16 classes.`);
   const required = ['elf', 'alchemist', 'lord', 'rune', 'gladiator', 'crusader'];
   const missingReq = required.filter(c => !fetchedClasses.has(c));
   if (missingReq.length > 0 || fetchedClasses.size < 14) {
-    console.log(`Aborting cut update: incomplete class scan (missing: ${missingReq.join(', ')})`);
+    log(`⚠️ Aborting cut update: incomplete class scan (missing: ${missingReq.join(', ')})`);
     return;
   }
 
-  // CRITICAL TIMESTAMP SYNC GUARD:
-  // ImperiaMuCMS regenerates class ranking caches staggered by a few minutes (e.g. elf updates to 00:00 while
-  // alchemist/crusader/lwizard are still cached at 22:55). If ANY critical class still shows the OLD cut time,
-  // wait for the next 3-minute cycle until MTM finishes regenerating all class caches!
-  const staleClasses = required.filter(c => currentKnownCut && classCutTimes[c] === currentKnownCut);
+  // CRITICAL TIMESTAMP SYNC GUARD (with 12-minute max wait timeout so a stuck MTM class cache NEVER freezes reports forever):
+  const officialDate = parseWebCutDate(officialCut);
+  const staleClasses = required.filter(c => {
+    const cTime = classCutTimes[c];
+    if (!cTime) return true;
+    if (currentKnownCut && currentKnownCut !== officialCut && cTime === currentKnownCut) return true;
+    const cDate = parseWebCutDate(cTime);
+    if (officialDate && cDate && (officialDate - cDate) > 15 * 60 * 1000) return true;
+    return false;
+  });
   if (staleClasses.length > 0) {
-    console.log(`⏳ MTM sigue regenerando cachés: ${staleClasses.join(', ')} aún están en el corte viejo (${currentKnownCut}) mientras 'elf' ya pasó a ${officialCut}. Esperando próximo ciclo para no reportar falsos 0.00%...`);
-    return;
+    if (!firstSeenNewCutAt || firstSeenNewCutValue !== officialCut) {
+      firstSeenNewCutValue = officialCut;
+      firstSeenNewCutAt = Date.now();
+    }
+    const waitedMin = (Date.now() - firstSeenNewCutAt) / 60000;
+    if (waitedMin < 12) {
+      log(`⏳ MTM sigue regenerando cachés (${Math.round(waitedMin)}/12 min): ${staleClasses.join(', ')} aún rezagadas respecto a ${officialCut}. Esperando...`);
+      return;
+    }
+    log(`⚠️ Pasaron 12 min y ${staleClasses.join(', ')} siguen rezagadas; publicando corte ${officialCut} de todas formas para no perder reportes.`);
   }
+  firstSeenNewCutAt = 0;
+  firstSeenNewCutValue = null;
 
   const all = Array.from(map.values()).sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
@@ -439,7 +476,7 @@ async function run() {
   // Compute complete analytics LOCALLY (Zero Render dependency!)
   const dash = computeLocalDashboardState(top100AndClasses, prevSnap, officialCut);
 
-  // Persist snapshot locally in data/history.json
+  // Persist snapshot locally in data/history.json (NOTE: lastDiscordNotifiedCut is ONLY updated AFTER Discord returns 2xx!)
   const alreadyNotified = (lastSentDiscordCut === officialCut) || (localHist.lastDiscordNotifiedCut === officialCut);
   const compact = {};
   top100AndClasses.forEach(p => {
@@ -457,24 +494,22 @@ async function run() {
   }
   localHist.latestPlayers = top100AndClasses;
   localHist.lastWebUpdate = officialCut;
-  localHist.lastDiscordNotifiedCut = officialCut;
   localHist.lastFetchAt = new Date().toISOString();
   saveLocalHistory(localHist);
 
   // Optional best-effort push to Render (if REMOTE_SYNC_URL is set and Render is online)
   if (REMOTE_SYNC_URL) {
     try {
-      await fetch(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/ingest`, {
+      await fetchWithTimeout(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/ingest`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Admin-Pin': ADMIN_PIN },
         body: JSON.stringify({ adminPin: ADMIN_PIN, webUpdateTime: officialCut, players: top100AndClasses })
-      });
+      }, 10000);
     } catch (e) {}
   }
 
-  // Send single clean Tactical Report to Discord
+  // Send single clean Tactical Report to Discord (with retry + only mark notified on 2xx!)
   if (!alreadyNotified && DISCORD_WEBHOOK_URL) {
-    lastSentDiscordCut = officialCut;
     const alerts = dash.alerts || [];
     const avgScore = dash.partyMembers.reduce((acc, m) => acc + (m.score || 0), 0) / Math.max(1, dash.partyMembers.length);
     const avgLvl = Math.floor(avgScore);
@@ -531,41 +566,75 @@ async function run() {
       fields.push({ name: '🔔 Alertas Tácticas del Corte', value: alerts.slice(0, 8).join('\n') });
     }
 
-    const discordRes = await fetch(DISCORD_WEBHOOK_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username: 'MU Race Command Center',
-        embeds: [{
-          title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel 1800`,
-          color: alerts.length > 0 ? 0xf59e0b : 0x10b981,
-          description: `Corte Oficial Web: **\`${officialCut}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**${intelSummary}`,
-          fields,
-          footer: { text: 'Mu Race Command Center • 100% Autónomo' },
-          timestamp: new Date().toISOString()
-        }]
-      })
+    const payload = JSON.stringify({
+      username: 'MU Race Command Center',
+      embeds: [{
+        title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel 1800`,
+        color: alerts.length > 0 ? 0xf59e0b : 0x10b981,
+        description: `Corte Oficial Web: **\`${officialCut}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**${intelSummary}`,
+        fields,
+        footer: { text: 'Mu Race Command Center • 100% Autónomo' },
+        timestamp: new Date().toISOString()
+      }]
     });
-    console.log('✅ Autonomous Tactical Discord report sent! Status:', discordRes.status);
+
+    let delivered = false;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const discordRes = await fetchWithTimeout(DISCORD_WEBHOOK_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload
+        }, 15000);
+        if (discordRes.ok) {
+          delivered = true;
+          log(`✅ Autonomous Tactical Discord report sent! Status: ${discordRes.status}`);
+          break;
+        }
+        const errText = await discordRes.text().catch(() => '');
+        log(`⚠️ Discord webhook error (intento ${attempt}/3, HTTP ${discordRes.status}): ${errText.slice(0, 200)}`);
+        if (discordRes.status === 400) break; // Bad payload won't succeed on immediate retry
+      } catch (err) {
+        log(`⚠️ Discord network/timeout error (intento ${attempt}/3): ${err.message}`);
+      }
+      if (attempt < 3) await new Promise(res => setTimeout(res, 3000 * attempt));
+    }
+
+    if (delivered) {
+      lastSentDiscordCut = officialCut;
+      localHist.lastDiscordNotifiedCut = officialCut;
+      saveLocalHistory(localHist);
+    } else {
+      log(`❌ No se pudo entregar el corte ${officialCut} a Discord todavía; se reintentará automáticamente en 3 min.`);
+    }
   }
 }
 
 const isWatchMode = process.argv.includes('--watch');
 
 async function cycle() {
-  await checkPvpRadar();
-  await run();
+  if (isCycleRunning) {
+    log('⏳ Ciclo anterior aún en curso, saltando tick para evitar solapamiento.');
+    return;
+  }
+  isCycleRunning = true;
+  try {
+    await checkPvpRadar();
+    await run();
+  } finally {
+    isCycleRunning = false;
+  }
 }
 
 if (isWatchMode) {
-  console.log('🔄 MU Auto-Sync [MODO 100% AUTÓNOMO - SIN DEPENDENCIA DE RENDER] iniciado (cada ~3 min)...');
-  cycle().catch(console.error);
+  log('🔄 MU Auto-Sync [MODO 100% AUTÓNOMO - SIN DEPENDENCIA DE RENDER] iniciado (cada ~3 min)...');
+  cycle().catch(err => log(`❌ Error en ciclo: ${err.message}`));
   setInterval(() => {
-    cycle().catch(console.error);
+    cycle().catch(err => log(`❌ Error en ciclo: ${err.message}`));
   }, 180000);
 } else {
   cycle().catch(err => {
-    console.error('Sync script error:', err);
+    log(`❌ Sync script error: ${err.message}`);
     process.exit(0);
   });
 }
