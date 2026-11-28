@@ -5,7 +5,7 @@ const os = require('os');
 const SECRET_FILE = path.join(__dirname, '..', 'data', 'accounts.secret.json');
 const STATE_FILE = path.join(__dirname, '..', 'data', 'watchdog-state.json');
 const SESSIONS_FILE = path.join(__dirname, '..', 'data', 'sessions.secret.json');
-const REMOTE_SYNC_URL = process.env.REMOTE_SYNC_URL || 'https://mtm-g18b.onrender.com';
+const REMOTE_SYNC_URL = process.env.REMOTE_SYNC_URL || ''; // Empty = 100% Autonomous (No Render dependency!)
 const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
 const IS_BACKUP_NODE = process.argv.includes('--backup') || process.env.NODE_ROLE === 'backup';
 const NODE_ID = `${os.hostname()}-${IS_BACKUP_NODE ? 'backup' : 'primary'}`;

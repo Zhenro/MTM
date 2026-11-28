@@ -992,15 +992,18 @@ function getCutGapHours(snapA, snapB) {
   return Math.max(0.2, Math.abs(dB - dA) / 3600000);
 }
 
-// Calibrated for Mu The Matrix Additive EXP System (Seal/Pet/Party/Event Base ~350-450% EXP)
-// IMPORTANT: Only evaluates single hourly cuts (gap <= 2.2 hours, deltaExp <= 12%).
-// Multi-hour overnight jumps (e.g. 22:35 -> 08:20) are ignored for Bol detection!
-function classifyBolFromRatio(ratio, deltaExp, gapHours = 1.0) {
-  if (!deltaExp || deltaExp <= 0.05 || deltaExp > 12.0 || gapHours > 2.2 || !ratio || ratio < 1.09) {
+// Calibrated for Mu The Matrix Additive EXP System:
+// Requires BOTH a meaningful absolute margin (>= +0.12% EXP above party median)
+// AND a relative jump (>= +14%) so natural killer / last-hit EXP fluctuations never trigger false BOL 50%.
+function classifyBolFromRatio(ratio, deltaExp, gapHours = 1.0, baseDelta = null) {
+  if (!deltaExp || deltaExp <= 0.15 || deltaExp > 12.0 || gapHours > 2.2 || !ratio || ratio < 1.14) {
+    return null;
+  }
+  if (baseDelta !== null && (deltaExp - baseDelta) < 0.12) {
     return null;
   }
   const boostPct = Math.round((ratio - 1) * 100);
-  if (ratio >= 1.34) {
+  if (ratio >= 1.38) {
     return {
       tier: '200%',
       label: `⚡ BOL 200% (+${boostPct}%)`,
@@ -1010,11 +1013,11 @@ function classifyBolFromRatio(ratio, deltaExp, gapHours = 1.0) {
       ratio: Number(ratio.toFixed(2))
     };
   }
-  if (ratio >= 1.18) {
+  if (ratio >= 1.21) {
     return {
       tier: '100%',
       label: `🔥 BOL 100% (+${boostPct}%)`,
-      shortLabel: `BOL 200/100% (+${boostPct}%)`,
+      shortLabel: `BOL 100% (+${boostPct}%)`,
       color: 'amber',
       boostPct,
       ratio: Number(ratio.toFixed(2))
@@ -1030,14 +1033,15 @@ function classifyBolFromRatio(ratio, deltaExp, gapHours = 1.0) {
   };
 }
 
+// Uses MEDIAN of active party members so 1 slower/AFK member never drags the baseline down
 function computeGroupBaselineDelta(deltas) {
-  // Ignore abnormally low deltas (< 1.5% in a ~1h cut, e.g. AFK/DC member) when computing party lureo base
-  const active = deltas.filter(d => typeof d === 'number' && d >= 1.5).sort((a, b) => a - b);
-  const pool = active.length > 0 ? active : deltas.filter(d => typeof d === 'number' && d > 0.05).sort((a, b) => a - b);
-  if (pool.length === 0) return null;
-  if (pool.length === 1) return pool[0];
-  // Average of the lowest 2 active farming members represents the unboosted Party Base (Lureo base)
-  return Number(((pool[0] + pool[1]) / 2).toFixed(2));
+  const positive = deltas.filter(d => typeof d === 'number' && d > 0.10).sort((a, b) => a - b);
+  if (positive.length === 0) return null;
+  const mid = Math.floor(positive.length / 2);
+  if (positive.length % 2 === 1) {
+    return Number(positive[mid].toFixed(2));
+  }
+  return Number(((positive[mid - 1] + positive[mid]) / 2).toFixed(2));
 }
 
 function buildDashboardData() {
@@ -1225,7 +1229,7 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
       for (const k of grp.keys) {
         if (currS[k] && prevS[k]) {
           const d = Number(((currS[k].score - prevS[k].score) * 100).toFixed(2));
-          const bol = classifyBolFromRatio(d / grpBase, d, gapH);
+          const bol = classifyBolFromRatio(d / grpBase, d, gapH, grpBase);
           if (bol) {
             bolHistoryCount[k] = (bolHistoryCount[k] || 0) + 1;
             bolHistoryLastTier[k] = bol.tier;
@@ -1267,7 +1271,7 @@ const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
     }
 
     const ratio = groupBase > 0 ? (p.lastDeltaExp / groupBase) : 1;
-    p.activeBol = classifyBolFromRatio(ratio, p.lastDeltaExp, latestCutGapHours);
+    p.activeBol = classifyBolFromRatio(ratio, p.lastDeltaExp, latestCutGapHours, groupBase);
     p.bolRatio = groupBase > 0 ? Number(ratio.toFixed(2)) : 1.0;
     p.bolsUsedCount = bolHistoryCount[key] || 0;
     p.lastBolTier = bolHistoryLastTier[key] || null;

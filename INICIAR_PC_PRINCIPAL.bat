@@ -1,5 +1,5 @@
 @echo off
-title MU RACE COMMAND CENTER - PC PRINCIPAL
+title MU RACE COMMAND CENTER - PC PRINCIPAL 100% AUTONOMA
 cd /d "%~dp0"
 
 set "NODE_BIN=node"
@@ -15,12 +15,13 @@ if errorlevel 1 (
   )
 )
 
-echo ==============================================================
-echo   MU THE MATRIX - NODO PRINCIPAL - RANKING + WATCHDOG 30s
-echo ==============================================================
+echo ====================================================================
+echo   MU THE MATRIX - NODO AUTONOMO 24/7 - SIN DEPENDENCIA DE RENDER
+echo ====================================================================
 echo.
-start "MTM - Auto-Sync Ranking" cmd /k "cd /d "%~dp0" && "%NODE_BIN%" scripts/cloud-sync.js --watch"
-start "MTM - Party Watchdog 30s" cmd /k "cd /d "%~dp0" && "%NODE_BIN%" scripts/party-watchdog.js --watch"
+start "MTM - Auto-Sync Ranking + Radar PvP" cmd /k "cd /d "%~dp0" && "%NODE_BIN%" scripts/cloud-sync.js --watch"
+start "MTM - Party Watchdog Anti-WAF" cmd /k "cd /d "%~dp0" && "%NODE_BIN%" scripts/party-watchdog.js --watch"
+start "MTM - Bot Interactivo /razas" cmd /k "cd /d "%~dp0" && "%NODE_BIN%" scripts/razas-bot.js"
 
-echo [OK] Ambos servicios iniciados correctamente.
+echo [OK] Los 3 servicios autonomos fueron iniciados correctamente.
 timeout /t 4 >nul
