@@ -4,14 +4,40 @@ const os = require('os');
 
 const SECRET_FILE = path.join(__dirname, '..', 'data', 'accounts.secret.json');
 const STATE_FILE = path.join(__dirname, '..', 'data', 'watchdog-state.json');
+const SESSIONS_FILE = path.join(__dirname, '..', 'data', 'sessions.secret.json');
 const REMOTE_SYNC_URL = process.env.REMOTE_SYNC_URL || 'https://mtm-g18b.onrender.com';
 const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
 const IS_BACKUP_NODE = process.argv.includes('--backup') || process.env.NODE_ROLE === 'backup';
 const NODE_ID = `${os.hostname()}-${IS_BACKUP_NODE ? 'backup' : 'primary'}`;
+
 const DEFAULT_ALERTS_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3MzQ5MjQxODE1MjYzMjQyMC9mTGFVdHdfQmo3aHhaU0Y1cTUxUHlRN0FmOHlVN1AzWjZ5aGxXMFUwN3phOF9VWWZzSlZYNDctcWs1YkwyZ2N1YnVRRw==';
 const DEFAULT_BOARD_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3NDIyMTc5NDk5NzQ0MDY1NS9UZy1rSllOVnl5OFRhMzI5OENRU2NEd042ajNuSGlVQnB6MTdvVWFkZ21UQUFHX2NmQ0MwRzJ2Y1ZIbElCR1g2YWtlTw==';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const MTM_UTC_OFFSET_HOURS = -5; // Mu The Matrix server clock (Colombia UTC-5)
+
+// Safe-zone / town maps that indicate a character died or warped out of their farming spot
+const TOWN_MAPS = new Set(['lorencia', 'noria', 'elbeland', 'devias', 'atlans', 'loren market', 'event square']);
+
+// Hybrid Low-Footprint Timing Constants:
+// - Public /rankings/onlineplayers/ checked every ~4-5 min (1 public GET for all 6 chars!)
+// - Authenticated /usercp checked ONLY:
+//     1) Once per account on cold boot (staggered 12-18s apart)
+//     2) On-demand when a char disappears from /onlineplayers/ (to confirm real DC)
+//     3) On-demand when a char reconnects (to refresh Ultimo Ingreso for /offlevel timer)
+//     4) Gentle refresh every 4 hours (in case someone renewed /offlevel in <10s between cuts)
+const PUBLIC_POLL_BASE_MS = 270 * 1000; // ~4.5 min average
+const PUBLIC_POLL_JITTER_MS = 45 * 1000; // ±45s human jitter
+const USERCP_REFRESH_HOURS = 4;
+const WAF_COOLDOWN_MS = 20 * 60 * 1000; // 20-minute automatic circuit breaker on 403/429
+
+function sleep(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
+
+function randomBetween(minMs, maxMs) {
+  return Math.floor(minMs + Math.random() * (maxMs - minMs));
+}
 
 function loadAccountsConfig() {
   const defaultAlerts = Buffer.from(DEFAULT_ALERTS_WEBHOOK_B64, 'base64').toString('utf8');
@@ -23,8 +49,7 @@ function loadAccountsConfig() {
       return {
         alertsWebhookUrl: process.env.DISCORD_ALERTS_WEBHOOK || process.env.DISCORD_WEBHOOK_URL || defaultAlerts,
         liveBoardWebhookUrl: process.env.DISCORD_LIVE_BOARD_WEBHOOK || defaultBoard,
-        pollIntervalSeconds: Number(process.env.WATCHDOG_INTERVAL_SECONDS) || 30,
-        repeatOfflineAlertMinutes: Number(process.env.REPEAT_OFFLINE_ALERT_MINUTES) || 3,
+        repeatOfflineAlertMinutes: Number(process.env.REPEAT_OFFLINE_ALERT_MINUTES) || 5,
         accounts: Array.isArray(parsed) ? parsed : (parsed.accounts || [])
       };
     } catch (e) {
@@ -37,25 +62,25 @@ function loadAccountsConfig() {
       ...fileCfg,
       alertsWebhookUrl: fileCfg.alertsWebhookUrl || fileCfg.discordWebhookUrl || defaultAlerts,
       liveBoardWebhookUrl: fileCfg.liveBoardWebhookUrl || defaultBoard,
-      pollIntervalSeconds: Number(process.env.WATCHDOG_INTERVAL_SECONDS) || fileCfg.pollIntervalSeconds || 30,
-      repeatOfflineAlertMinutes: fileCfg.repeatOfflineAlertMinutes || 3
+      repeatOfflineAlertMinutes: fileCfg.repeatOfflineAlertMinutes || 5
     };
   }
   return {
     alertsWebhookUrl: defaultAlerts,
     liveBoardWebhookUrl: defaultBoard,
-    pollIntervalSeconds: 30,
-    repeatOfflineAlertMinutes: 3,
+    repeatOfflineAlertMinutes: 5,
     accounts: []
   };
 }
 
 function loadState() {
-  if (!fs.existsSync(STATE_FILE)) return { accounts: {}, liveMessageId: null, lastCheckAt: null };
+  if (!fs.existsSync(STATE_FILE)) {
+    return { accounts: {}, liveMessageId: null, lastCheckAt: null, lastPublicCut: null, wafPausedUntil: 0 };
+  }
   try {
     return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
   } catch (e) {
-    return { accounts: {}, liveMessageId: null, lastCheckAt: null };
+    return { accounts: {}, liveMessageId: null, lastCheckAt: null, lastPublicCut: null, wafPausedUntil: 0 };
   }
 }
 
@@ -63,11 +88,25 @@ function saveState(st) {
   fs.writeFileSync(STATE_FILE, JSON.stringify(st, null, 2));
 }
 
+function loadSavedSessions() {
+  if (!fs.existsSync(SESSIONS_FILE)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveSavedSessions(sessionsObj) {
+  try {
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(sessionsObj, null, 2));
+  } catch (e) {}
+}
+
 function stripTags(str) {
   return (str || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 
-// Strict boundary match: ensures "Status:" does NOT match "VIP Status:"
 function extractUserCpField(html, labelText) {
   const escaped = labelText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(`>\\s*${escaped}\\s*<\\/div>\\s*<div[^>]*>([\\s\\S]*?)<\\/div>`, 'i');
@@ -75,15 +114,10 @@ function extractUserCpField(html, labelText) {
   return m ? stripTags(m[1]) : '';
 }
 
-// Mu The Matrix server clock is Colombia Time (UTC-5)
-const MTM_UTC_OFFSET_HOURS = -5;
-
 function parseMtmDateMs(dateText) {
-  // e.g., "22/11/2026, 12:29" in UTC-5
   const m = (dateText || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s*(\d{1,2}):(\d{2})/);
   if (!m) return null;
-  const utcMs = Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]), Number(m[4]) - MTM_UTC_OFFSET_HOURS, Number(m[5]), 0);
-  return utcMs;
+  return Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]), Number(m[4]) - MTM_UTC_OFFSET_HOURS, Number(m[5]), 0);
 }
 
 function parseVipExpiryHours(vipText) {
@@ -110,14 +144,86 @@ function computeOfflevelRemaining(lastLoginText, serverName) {
   };
 }
 
-const sessionCookies = new Map();
+function isWafBlocked(res, html) {
+  if (res && (res.status === 403 || res.status === 429 || res.status === 503)) return true;
+  if (typeof html === 'string' && (html.includes('Just a moment...') || html.includes('Attention Required! | Cloudflare'))) {
+    return true;
+  }
+  return false;
+}
+
+// --- PUBLIC SCANNER (ZERO LOGINS): 1 single GET for all 6 characters ---
+async function fetchPublicOnlinePlayers(accounts) {
+  const res = await fetch('https://webx.muthematrix.com/rankings/onlineplayers/', {
+    headers: {
+      'User-Agent': UA,
+      'Accept': 'text/html,application/xhtml+xml'
+    }
+  });
+  const html = await res.text();
+  if (isWafBlocked(res, html)) {
+    const err = new Error(`WAF_BLOCKED (${res.status})`);
+    err.wafBlocked = true;
+    throw err;
+  }
+
+  const cutMatch = html.match(/Ultima Actualizacion\s*@\s*([^<]+)/i);
+  const cutTime = cutMatch ? cutMatch[1].trim() : null;
+
+  const targetKeys = new Set(accounts.map(a => a.character.toLowerCase()));
+  const foundMap = {};
+  let totalParsedRows = 0;
+
+  const rowRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+  let rMatch;
+  while ((rMatch = rowRegex.exec(html)) !== null) {
+    const tds = [];
+    const tdRegex = /<td[^>]*>([\s\S]*?)<\/td>/gi;
+    let tdMatch;
+    while ((tdMatch = tdRegex.exec(rMatch[1])) !== null) {
+      tds.push(tdMatch[1].replace(/<[^>]+>/g, '').trim());
+    }
+    if (tds.length >= 9) {
+      totalParsedRows++;
+      const key = tds[1].toLowerCase();
+      if (targetKeys.has(key)) {
+        foundMap[key] = {
+          name: tds[1],
+          online: true,
+          map: tds[7],
+          server: tds[8]
+        };
+      }
+    }
+  }
+
+  // Sanity guard: if table didn't parse at least 50 players, treat as incomplete page
+  if (totalParsedRows < 50) {
+    return { ok: false, cutTime: null, foundMap: {} };
+  }
+
+  return { ok: true, cutTime, foundMap, totalParsedRows };
+}
+
+// --- ON-DEMAND /USERCP CHECKER (PERSISTENT COOKIES ON DISK) ---
+const savedSessions = loadSavedSessions();
 
 async function loginAccount(acc) {
   const initRes = await fetch('https://webx.muthematrix.com/login', {
     headers: { 'User-Agent': UA }
   });
+  const initHtml = await initRes.text();
+  if (isWafBlocked(initRes, initHtml)) {
+    const err = new Error(`WAF_BLOCKED_LOGIN (${initRes.status})`);
+    err.wafBlocked = true;
+    throw err;
+  }
+
   const setCookies = initRes.headers.getSetCookie ? initRes.headers.getSetCookie() : [initRes.headers.get('set-cookie')].filter(Boolean);
   const initCookie = setCookies.map(c => c.split(';')[0]).join('; ');
+
+  // Brief human-like pause before submitting form
+  await sleep(randomBetween(1200, 2500));
 
   const form = new URLSearchParams();
   form.append('username', acc.username);
@@ -137,6 +243,12 @@ async function loginAccount(acc) {
     body: form.toString()
   });
 
+  if (loginRes.status === 403 || loginRes.status === 429) {
+    const err = new Error(`WAF_BLOCKED_POST (${loginRes.status})`);
+    err.wafBlocked = true;
+    throw err;
+  }
+
   const postCookies = loginRes.headers.getSetCookie ? loginRes.headers.getSetCookie() : [loginRes.headers.get('set-cookie')].filter(Boolean);
   const map = new Map();
   for (const c of [...setCookies, ...postCookies]) {
@@ -145,12 +257,13 @@ async function loginAccount(acc) {
     if (k && v) map.set(k.trim(), v.trim());
   }
   const cookie = Array.from(map.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
-  sessionCookies.set(acc.character, cookie);
+  savedSessions[acc.character] = cookie;
+  saveSavedSessions(savedSessions);
   return cookie;
 }
 
-async function fetchUserCpStatus(acc) {
-  let cookie = sessionCookies.get(acc.character);
+async function fetchUserCpStatusOnDemand(acc) {
+  let cookie = savedSessions[acc.character];
   if (!cookie) {
     cookie = await loginAccount(acc);
   }
@@ -159,27 +272,29 @@ async function fetchUserCpStatus(acc) {
     headers: { 'User-Agent': UA, 'Cookie': cookie }
   });
   let html = await cpRes.text();
+  if (isWafBlocked(cpRes, html)) {
+    const err = new Error(`WAF_BLOCKED_USERCP (${cpRes.status})`);
+    err.wafBlocked = true;
+    throw err;
+  }
 
+  // Only re-login if the persisted session expired
   if (!html.includes('Log Out') || !html.includes('usercp_info_text')) {
+    await sleep(randomBetween(2000, 4000));
     cookie = await loginAccount(acc);
     cpRes = await fetch('https://webx.muthematrix.com/usercp', {
       headers: { 'User-Agent': UA, 'Cookie': cookie }
     });
     html = await cpRes.text();
+    if (isWafBlocked(cpRes, html)) {
+      const err = new Error(`WAF_BLOCKED_USERCP_RETRY (${cpRes.status})`);
+      err.wafBlocked = true;
+      throw err;
+    }
   }
 
-  const loggedIn = html.includes('Log Out') && html.includes('usercp_info_text');
-  if (!loggedIn) {
-    return {
-      character: acc.character,
-      ok: false,
-      online: null,
-      statusText: 'Error Sesión',
-      server: '-',
-      vipText: '-',
-      vipHoursLeft: null,
-      checkedAt: new Date().toISOString()
-    };
+  if (!html.includes('Log Out') || !html.includes('usercp_info_text')) {
+    return { ok: false };
   }
 
   const statusText = extractUserCpField(html, 'Status:');
@@ -187,42 +302,25 @@ async function fetchUserCpStatus(acc) {
   const lastLogin = extractUserCpField(html, 'Ultimo Ingreso:') || '-';
   const vipText = extractUserCpField(html, 'VIP Status:') || '-';
 
-  // Strict validation: only mark Offline if explicitly "Offline" (avoid false positives on HTML changes)
   const lowerStatus = statusText.toLowerCase();
   if (lowerStatus !== 'online' && lowerStatus !== 'offline') {
-    return {
-      character: acc.character,
-      ok: false,
-      online: null,
-      statusText: 'Parse Error',
-      server: '-',
-      vipText,
-      vipHoursLeft: parseVipExpiryHours(vipText),
-      checkedAt: new Date().toISOString()
-    };
+    return { ok: false };
   }
 
   const online = lowerStatus === 'online';
-  const vipHoursLeft = parseVipExpiryHours(vipText);
-  const offlevel = online ? computeOfflevelRemaining(lastLogin, server) : null;
-
   return {
-    character: acc.character,
-    role: acc.role || 'Party',
     ok: true,
     online,
-    statusText: online ? 'Online' : 'Offline',
     server: online ? server : 'Desconectado',
     lastLogin,
-    offlevel,
     vipText,
-    vipHoursLeft,
-    checkedAt: new Date().toISOString()
+    vipHoursLeft: parseVipExpiryHours(vipText),
+    userCpCheckedAt: Date.now()
   };
 }
 
-// Live-Updating Single Discord Status Board (PATCHes the same Discord message every 30s without spamming!)
-async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, results, intervalSec) {
+// --- DISCORD LIVE BOARD (PATCHES SAME MESSAGE WITHOUT SPAM) ---
+async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, results, publicCutTime) {
   if (!webhookUrl) return existingMessageId;
 
   const onlineCount = results.filter(r => r.online === true).length;
@@ -230,9 +328,6 @@ async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, results, in
   const allOnline = onlineCount === totalCount && totalCount > 0;
   const unixNow = Math.floor(Date.now() / 1000);
 
-  // Render clean ANSI-colored table inside the live Discord board:
-  // - Removes static server name (MTM-VIP4)
-  // - Shows ONLINE + remaining /offlevel time in GREEN (>2h) or RED (<=2h)
   const ANSI_RESET = '\u001b[0m';
   const ANSI_GREEN = '\u001b[1;32m';
   const ANSI_RED = '\u001b[1;31m';
@@ -245,16 +340,19 @@ async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, results, in
     const nameLabel = (r.role === 'Apoyo' ? `${r.character} (Apoyo)` : r.character).padEnd(16, ' ');
 
     if (r.online === true) {
+      const offlevel = computeOfflevelRemaining(r.lastLogin, r.server);
       let timerPart = `${ANSI_GREEN}ONLINE${ANSI_RESET}`;
-      if (r.offlevel) {
-        const timerColor = r.offlevel.isUrgent ? ANSI_RED : ANSI_GREEN;
-        const warnIcon = r.offlevel.isUrgent ? ' ⚠️' : '';
-        timerPart = `${ANSI_GREEN}ONLINE${ANSI_RESET}  ${ANSI_GRAY}|${ANSI_RESET}  ${timerColor}⏳ ${r.offlevel.formatted}${warnIcon}${ANSI_RESET}`;
+      if (offlevel) {
+        const timerColor = offlevel.isUrgent ? ANSI_RED : ANSI_GREEN;
+        const warnIcon = offlevel.isUrgent ? ' ⚠️' : '';
+        timerPart = `${ANSI_GREEN}ONLINE${ANSI_RESET}  ${ANSI_GRAY}|${ANSI_RESET}  ${timerColor}⏳ ${offlevel.formatted}${warnIcon}${ANSI_RESET}`;
       }
+      const isTown = r.map && TOWN_MAPS.has(r.map.toLowerCase());
+      const mapWarn = isTown ? `  ${ANSI_RED}[💀 ${r.map.toUpperCase()}]${ANSI_RESET}` : '';
       const vipPart = (r.vipHoursLeft !== null && r.vipHoursLeft <= 12)
         ? `  ${ANSI_YELLOW}(VIP ${r.vipHoursLeft}h)${ANSI_RESET}`
         : '';
-      return `${dot} ${ANSI_WHITE}${nameLabel}${ANSI_RESET} ${timerPart}${vipPart}`;
+      return `${dot} ${ANSI_WHITE}${nameLabel}${ANSI_RESET} ${timerPart}${mapWarn}${vipPart}`;
     } else if (r.online === false) {
       return `${dot} ${ANSI_WHITE}${nameLabel}${ANSI_RESET} ${ANSI_RED}OFFLINE — ¡REVISAR!${ANSI_RESET}`;
     } else {
@@ -264,46 +362,51 @@ async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, results, in
 
   const boardBlock = '```ansi\n' + tableLines.join('\n') + '\n```';
 
-  const anyUrgentOfflevel = results.some(r => r.online === true && r.offlevel && r.offlevel.isUrgent);
+  const anyUrgentOfflevel = results.some(r => {
+    if (r.online !== true) return false;
+    const off = computeOfflevelRemaining(r.lastLogin, r.server);
+    return off && off.isUrgent;
+  });
+  const anyInTown = results.some(r => r.online === true && r.map && TOWN_MAPS.has(r.map.toLowerCase()));
+
+  const title = !allOnline
+    ? `🔴 MONITOR EN VIVO — ALERTA DE DESCONEXIÓN (${onlineCount}/${totalCount} ONLINE)`
+    : anyInTown
+      ? `💀 MONITOR EN VIVO — POSIBLE MUERTE / EN CIUDAD (${onlineCount}/${totalCount} ONLINE)`
+      : anyUrgentOfflevel
+        ? `🟠 MONITOR EN VIVO — RENOVAR /OFFLEVEL PRONTO (${onlineCount}/${totalCount} ONLINE)`
+        : `🟢 MONITOR EN VIVO — PARTY COMPLETA (${onlineCount}/${totalCount} ONLINE)`;
+
+  const color = !allOnline || anyInTown ? 0xef4444 : (anyUrgentOfflevel ? 0xf59e0b : 0x10b981);
 
   const payload = {
     username: '📡 MU Party Monitor (En Vivo)',
     embeds: [
       {
-        title: !allOnline
-          ? `🔴 MONITOR EN VIVO — ALERTA DE DESCONEXIÓN (${onlineCount}/${totalCount} ONLINE)`
-          : anyUrgentOfflevel
-            ? `🟠 MONITOR EN VIVO — RENOVAR /OFFLEVEL PRONTO (${onlineCount}/${totalCount} ONLINE)`
-            : `🟢 MONITOR EN VIVO — PARTY COMPLETA (${onlineCount}/${totalCount} ONLINE)`,
-        color: !allOnline ? 0xef4444 : (anyUrgentOfflevel ? 0xf59e0b : 0x10b981),
-        description: boardBlock + `⏱️ Último chequeo: <t:${unixNow}:R> • 🟢 >2h / 🔴 ≤2h para renovar \`/offlevel\``,
+        title,
+        color,
+        description: boardBlock + `⏱️ Último chequeo: <t:${unixNow}:R> • Corte público: \`${publicCutTime || 'En vivo'}\` • 🟢 >2h / 🔴 ≤2h \`/offlevel\``,
         footer: {
-          text: 'Panel en Tiempo Real (16h VIP / 12h Normal • Se actualiza solo cada 30s)'
+          text: 'Modo Seguro Anti-WAF (Escaneo público + /usercp bajo demanda • 16h VIP / 12h Normal)'
         },
         timestamp: new Date().toISOString()
       }
     ]
   };
 
-  // Try editing (PATCH) existing live board message first
   if (existingMessageId) {
     try {
-      const patchUrl = `${webhookUrl}/messages/${existingMessageId}`;
-      const res = await fetch(patchUrl, {
+      const res = await fetch(`${webhookUrl}/messages/${existingMessageId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      if (res.ok) {
-        return existingMessageId;
-      }
+      if (res.ok) return existingMessageId;
     } catch (e) {}
   }
 
-  // Otherwise create a new live board message with ?wait=true so Discord returns its message ID
   try {
-    const postUrl = `${webhookUrl}?wait=true`;
-    const res = await fetch(postUrl, {
+    const res = await fetch(`${webhookUrl}?wait=true`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -319,21 +422,18 @@ async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, results, in
   return existingMessageId;
 }
 
-async function sendUrgentDiscordAlert(webhookUrl, embed, mentionEveryone = true) {
+async function sendAlertMessage(webhookUrl, username, content, embed) {
   if (!webhookUrl) return;
   try {
-    const res = await fetch(webhookUrl, {
+    const body = { username, embeds: [embed] };
+    if (content) body.content = content;
+    await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username: '🚨 ALERTA PARTY DC',
-        content: mentionEveryone ? '@here 🚨 **¡ATENCIÓN PARTY! SE DETECTÓ UNA DESCONEXIÓN**' : '🚨 **¡ATENCIÓN PARTY! RECORDATORIO DE DESCONEXIÓN**',
-        embeds: [embed]
-      })
+      body: JSON.stringify(body)
     });
-    console.log(`Urgent DC alert sent to alerts channel (status ${res.status}): ${embed.title}`);
   } catch (e) {
-    console.error('Error sending urgent alert:', e.message);
+    console.error('Error sending Discord alert:', e.message);
   }
 }
 
@@ -349,7 +449,7 @@ async function fetchRemoteLiveStatus() {
 async function pushLiveStatusToRender(statuses, liveMessageId) {
   if (!REMOTE_SYNC_URL) return;
   try {
-    const res = await fetch(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/live-status`, {
+    await fetch(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/live-status`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -363,15 +463,12 @@ async function pushLiveStatusToRender(statuses, liveMessageId) {
         statuses
       })
     });
-    if (!res.ok) {
-      console.warn('Render live-status response:', res.status);
-    }
   } catch (e) {}
 }
 
 let isChecking = false;
 
-async function runCheckCycle() {
+async function runHybridCheckCycle() {
   if (isChecking) return;
   isChecking = true;
 
@@ -380,197 +477,256 @@ async function runCheckCycle() {
     if (!cfg.accounts || cfg.accounts.length === 0) return;
 
     const prevState = loadState();
-    const intervalSec = Math.max(20, cfg.pollIntervalSeconds || 30);
+    const nowMs = Date.now();
 
-    // FAILOVER LEADER CHECK: Check Render's /api/live-status to share liveMessageId and avoid running simultaneously when Primary is alive
+    // Circuit Breaker check: if WAF challenged us recently, stay completely quiet until cooldown ends
+    if (prevState.wafPausedUntil && nowMs < prevState.wafPausedUntil) {
+      const minsLeft = Math.ceil((prevState.wafPausedUntil - nowMs) / 60000);
+      console.log(`🛑 [Circuit Breaker WAF] En pausa de seguridad por ${minsLeft} min más para proteger la IP.`);
+      return;
+    }
+
+    // Failover leader check via Render
     const remoteLive = await fetchRemoteLiveStatus();
     if (remoteLive && remoteLive.liveMessageId && !prevState.liveMessageId) {
       prevState.liveMessageId = remoteLive.liveMessageId;
     }
-
     if (IS_BACKUP_NODE && remoteLive && remoteLive.checkedAt && remoteLive.nodeId && remoteLive.nodeId !== NODE_ID) {
-      const ageSec = (Date.now() - new Date(remoteLive.checkedAt).getTime()) / 1000;
-      if (ageSec < 75) {
+      const ageSec = (nowMs - new Date(remoteLive.checkedAt).getTime()) / 1000;
+      if (ageSec < 360) { // Wait 6 minutes before backup takes over (matches 4-5 min hybrid cadence)
         const timeStr = new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        console.log(`[${timeStr}] 💤 Standby (Backup): PC Principal (${remoteLive.nodeId}) activa hace ${Math.round(ageSec)}s. Esperando...`);
+        console.log(`[${timeStr}] 💤 Standby (Backup): PC Principal (${remoteLive.nodeId}) activa hace ${Math.round(ageSec)}s.`);
         return;
       }
       console.log(`⚡ FAILOVER ACTIVADO: PC Principal inactiva hace ${Math.round(ageSec)}s. Tomando control desde Backup (${NODE_ID})!`);
     }
 
-    // Query all 5 accounts concurrently (using persistent PHPSESSID cookies — super fast, <1s total!)
-    const results = await Promise.all(
-      cfg.accounts.map(async (acc, idx) => {
-        // Stagger by 150ms to be polite to the server
-        await new Promise(r => setTimeout(r, idx * 150));
-        try {
-          return await fetchUserCpStatus(acc);
-        } catch (err) {
-          return {
-            character: acc.character,
-            ok: false,
-            online: null,
-            statusText: 'Error Red',
-            server: '-',
-            vipText: '-',
-            vipHoursLeft: null,
-            checkedAt: new Date().toISOString()
-          };
-        }
-      })
-    );
+    // STEP 1: Single PUBLIC GET to /rankings/onlineplayers/ (ZERO LOGINS!)
+    let pubScan = { ok: false, cutTime: prevState.lastPublicCut, foundMap: {} };
+    try {
+      pubScan = await fetchPublicOnlinePlayers(cfg.accounts);
+    } catch (err) {
+      if (err.wafBlocked) {
+        console.warn(`⚠️ WAF detectado en /onlineplayers/ (${err.message}). Activando pausa de seguridad de 20 min.`);
+        prevState.wafPausedUntil = nowMs + WAF_COOLDOWN_MS;
+        saveState(prevState);
+        return;
+      }
+      console.warn('Public onlineplayers fetch warning:', err.message);
+    }
 
+    const results = [];
     const dcAlerts = [];
     const stillOfflineReminders = [];
     const reconnectNotices = [];
-    const vipWarnings = [];
+    const mapDeathAlerts = [];
     const offlevelWarnings = [];
-    const nowMs = Date.now();
-    const repeatIntervalMs = Math.max(1, cfg.repeatOfflineAlertMinutes || 3) * 60 * 1000;
+    const vipWarnings = [];
 
-    for (const st of results) {
-      const prev = prevState.accounts ? prevState.accounts[st.character] : null;
-      if (!st.ok) continue;
+    const repeatIntervalMs = Math.max(2, cfg.repeatOfflineAlertMinutes || 5) * 60 * 1000;
+    let userCpCallsThisCycle = 0;
 
-      if (prev && prev.online === true && st.online === false) {
-        st.offlineSinceMs = nowMs;
-        st.lastOfflineAlertMs = nowMs;
-        dcAlerts.push(`🔴 **${st.character}** SE DESCONECTÓ! (Estaba en \`${prev.server}\`)`);
-      } else if (prev && prev.online === false && st.online === false) {
-        st.offlineSinceMs = prev.offlineSinceMs || nowMs;
-        st.lastOfflineAlertMs = prev.lastOfflineAlertMs || nowMs;
-        if (nowMs - st.lastOfflineAlertMs >= repeatIntervalMs) {
-          const minsDown = Math.max(1, Math.round((nowMs - st.offlineSinceMs) / 60000));
-          stillOfflineReminders.push(`🔴 **${st.character}** sigue **OFFLINE** (lleva ~${minsDown} min desconectado)`);
-          st.lastOfflineAlertMs = nowMs;
+    // STEP 2: Evaluate each character; ONLY call /usercp on-demand (staggered) when truly needed!
+    for (const acc of cfg.accounts) {
+      const key = acc.character.toLowerCase();
+      const prev = prevState.accounts ? prevState.accounts[acc.character] : null;
+      const pubEntry = pubScan.ok ? pubScan.foundMap[key] : null;
+
+      // Decide whether this specific account needs an on-demand /usercp check right now:
+      const missingInitialLoginTime = !prev || !prev.lastLogin || prev.lastLogin === '-';
+      const missingFromPublicList = pubScan.ok && !pubEntry; // Possible DC! Confirm in real-time via /usercp
+      const reconnectedInPublic = pubScan.ok && pubEntry && prev && prev.online === false; // Came back! Fetch new Ultimo Ingreso
+      const staleUserCp = prev && prev.userCpCheckedAt && ((nowMs - prev.userCpCheckedAt) >= USERCP_REFRESH_HOURS * 3600000);
+      // Limit gentle 4h refreshes to at most 1 account per cycle so we NEVER burst logins!
+      const shouldDoGentleRefresh = staleUserCp && userCpCallsThisCycle === 0;
+
+      const needsUserCp = missingInitialLoginTime || missingFromPublicList || reconnectedInPublic || shouldDoGentleRefresh;
+
+      let curr = {
+        character: acc.character,
+        role: acc.role || 'Party',
+        ok: true,
+        online: pubEntry ? true : (prev ? prev.online : null),
+        statusText: pubEntry ? 'Online' : (prev ? prev.statusText : 'Verificando'),
+        server: (pubEntry && pubEntry.server !== 'OCULTO') ? pubEntry.server : (prev ? prev.server : 'MTM-VIP4'),
+        map: (pubEntry && pubEntry.map !== 'OCULTO') ? pubEntry.map : (prev ? prev.map : null),
+        lastLogin: prev ? prev.lastLogin : '-',
+        vipText: prev ? prev.vipText : '-',
+        vipHoursLeft: prev ? parseVipExpiryHours(prev.vipText) : null,
+        userCpCheckedAt: prev ? prev.userCpCheckedAt : 0,
+        checkedAt: new Date().toISOString()
+      };
+
+      if (needsUserCp) {
+        // Stagger politely (10-16s between /usercp calls if >1 needed on cold boot)
+        if (userCpCallsThisCycle > 0) {
+          await sleep(randomBetween(10000, 16000));
         }
-      } else if (!prev && st.online === false) {
-        st.offlineSinceMs = nowMs;
-        st.lastOfflineAlertMs = nowMs;
-        dcAlerts.push(`🔴 **${st.character}** está **OFFLINE** en este momento!`);
-      } else if (prev && prev.online === false && st.online === true) {
-        const minsDown = prev.offlineSinceMs ? Math.max(1, Math.round((nowMs - prev.offlineSinceMs) / 60000)) : null;
-        const downNote = minsDown ? ` *(estuvo offline ~${minsDown} min)*` : '';
-        reconnectNotices.push(`🟢 **${st.character}** volvió a conectarse en **\`${st.server}\`**${downNote}`);
+        try {
+          userCpCallsThisCycle++;
+          const reason = missingInitialLoginTime ? 'init' : (missingFromPublicList ? 'verify-DC' : (reconnectedInPublic ? 'reconnect' : '4h-refresh'));
+          console.log(`🔐 [/usercp bajo demanda] ${acc.character} (motivo: ${reason})...`);
+          const ucp = await fetchUserCpStatusOnDemand(acc);
+          if (ucp.ok) {
+            curr.online = ucp.online;
+            curr.statusText = ucp.online ? 'Online' : 'Offline';
+            curr.server = ucp.server;
+            curr.lastLogin = ucp.lastLogin;
+            curr.vipText = ucp.vipText;
+            curr.vipHoursLeft = ucp.vipHoursLeft;
+            curr.userCpCheckedAt = ucp.userCpCheckedAt;
+          }
+        } catch (err) {
+          if (err.wafBlocked) {
+            console.warn(`⚠️ WAF detectado en /usercp (${err.message}). Activando pausa de seguridad de 20 min.`);
+            prevState.wafPausedUntil = nowMs + WAF_COOLDOWN_MS;
+            saveState(prevState);
+            return;
+          }
+          console.warn(`Error /usercp ${acc.character}:`, err.message);
+        }
       }
 
-      // Proactive /offlevel alert once when <= 60 minutes left (reset when lastLogin changes)
-      const sameSession = prev && prev.lastLogin === st.lastLogin;
-      if (st.online && st.offlevel && st.offlevel.remainingMinutes <= 60 && !(sameSession && prev.offlevelWarned)) {
-        offlevelWarnings.push(`⏰ **${st.character}**: le queda **${st.offlevel.formatted}** de \`/offlevel\` (Último ingreso: \`${st.lastLogin}\`). ¡Renovar pronto!`);
-        st.offlevelWarned = true;
-      } else if (sameSession && prev.offlevelWarned) {
-        st.offlevelWarned = true;
+      // --- TRANSITION & ALERT DETECTION ---
+      if (curr.online === false) {
+        if (prev && prev.online === true) {
+          curr.offlineSinceMs = nowMs;
+          curr.lastOfflineAlertMs = nowMs;
+          dcAlerts.push(`🔴 **${curr.character}** SE DESCONECTÓ! (Confirmado en \`/usercp\` • Estaba en \`${prev.server}\`)`);
+        } else if (prev && prev.online === false) {
+          curr.offlineSinceMs = prev.offlineSinceMs || nowMs;
+          curr.lastOfflineAlertMs = prev.lastOfflineAlertMs || nowMs;
+          if (nowMs - curr.lastOfflineAlertMs >= repeatIntervalMs) {
+            const minsDown = Math.max(1, Math.round((nowMs - curr.offlineSinceMs) / 60000));
+            stillOfflineReminders.push(`🔴 **${curr.character}** sigue **OFFLINE** (lleva ~${minsDown} min desconectado)`);
+            curr.lastOfflineAlertMs = nowMs;
+          }
+        } else if (!prev) {
+          curr.offlineSinceMs = nowMs;
+          curr.lastOfflineAlertMs = nowMs;
+          dcAlerts.push(`🔴 **${curr.character}** está **OFFLINE** en este momento!`);
+        }
+      } else if (curr.online === true) {
+        if (prev && prev.online === false) {
+          const minsDown = prev.offlineSinceMs ? Math.max(1, Math.round((nowMs - prev.offlineSinceMs) / 60000)) : null;
+          const downNote = minsDown ? ` *(estuvo offline ~${minsDown} min)*` : '';
+          reconnectNotices.push(`🟢 **${curr.character}** volvió a conectarse en **\`${curr.server}\`**${downNote}`);
+        }
+
+        // Death / Town Warp Detection from /rankings/onlineplayers/!
+        if (curr.map && TOWN_MAPS.has(curr.map.toLowerCase())) {
+          const wasAlreadyInTown = prev && prev.map && TOWN_MAPS.has(prev.map.toLowerCase());
+          if (!wasAlreadyInTown) {
+            mapDeathAlerts.push(`💀 **${curr.character}** apareció en **\`${curr.map}\`** (antes: \`${(prev && prev.map) || 'Spot'}\`). ¡Posible muerte!`);
+          }
+        }
+
+        // /offlevel <= 60 min alert
+        const offlevel = computeOfflevelRemaining(curr.lastLogin, curr.server);
+        const sameSession = prev && prev.lastLogin === curr.lastLogin;
+        if (offlevel && offlevel.remainingMinutes <= 60 && !(sameSession && prev.offlevelWarned)) {
+          offlevelWarnings.push(`⏰ **${curr.character}**: le queda **${offlevel.formatted}** de \`/offlevel\` (Ingreso: \`${curr.lastLogin}\`). ¡Renovar pronto!`);
+          curr.offlevelWarned = true;
+        } else if (sameSession && prev.offlevelWarned) {
+          curr.offlevelWarned = true;
+        }
+
+        // VIP expiry <= 3 hours alert
+        if (curr.vipHoursLeft !== null && curr.vipHoursLeft > 0 && curr.vipHoursLeft <= 3.0 && (!prev || !prev.vipWarned)) {
+          vipWarnings.push(`⏳ **${curr.character}**: VIP por vencer en **${curr.vipHoursLeft}h** (\`${curr.vipText}\`)`);
+          curr.vipWarned = true;
+        } else if (prev && prev.vipWarned && curr.vipHoursLeft !== null && curr.vipHoursLeft <= 3.0) {
+          curr.vipWarned = true;
+        }
       }
 
-      if (st.vipHoursLeft !== null && st.vipHoursLeft > 0 && st.vipHoursLeft <= 3.0 && (!prev || !prev.vipWarned)) {
-        vipWarnings.push(`⏳ **${st.character}**: VIP por vencer en **${st.vipHoursLeft}h** (\`${st.vipText}\`)`);
-        st.vipWarned = true;
-      } else if (prev && prev.vipWarned && st.vipHoursLeft !== null && st.vipHoursLeft <= 3.0) {
-        st.vipWarned = true;
-      }
+      results.push(curr);
     }
 
-    // 1. Update Live-Editing Status Board ONLY in the dedicated Status Channel (liveBoardWebhookUrl)
+    // STEP 3: Update the single Live Board in #status-1800
     const liveMessageId = await upsertLiveDiscordBoard(
       cfg.liveBoardWebhookUrl,
       prevState.liveMessageId,
       results,
-      intervalSec
+      pubScan.cutTime || prevState.lastPublicCut
     );
 
-    // 2. Send immediate PING alert to the Main Chat Channel (#1800 -> alertsWebhookUrl) when someone disconnects
+    // STEP 4: Fire urgent alerts to #notify-1800 only on real events
     if (dcAlerts.length > 0) {
-      await sendUrgentDiscordAlert(cfg.alertsWebhookUrl, {
-        title: '🔴 DESCONEXIÓN DETECTADA EN TIEMPO REAL',
+      await sendAlertMessage(cfg.alertsWebhookUrl, '🚨 ALERTA PARTY DC', '@here 🚨 **¡ATENCIÓN PARTY! DESCONEXIÓN CONFIRMADA**', {
+        title: '🔴 DESCONEXIÓN DETECTADA',
         color: 0xef4444,
         description: dcAlerts.join('\n'),
-        footer: { text: 'MU Party Watchdog • Chequeo cada 30s' },
+        footer: { text: 'MU Party Watchdog (Modo Seguro Anti-WAF)' },
         timestamp: new Date().toISOString()
-      }, true);
+      });
     }
 
-    // 3. Send reminder every 3 min if someone is STILL offline
     if (stillOfflineReminders.length > 0 && dcAlerts.length === 0) {
-      await sendUrgentDiscordAlert(cfg.alertsWebhookUrl, {
+      await sendAlertMessage(cfg.alertsWebhookUrl, '🚨 ALERTA PARTY DC', '🚨 **RECORDATORIO: PJ SIGUE OFFLINE**', {
         title: '⚠️ RECORDATORIO — PJ SIGUE DESCONECTADO',
         color: 0xf97316,
         description: stillOfflineReminders.join('\n'),
-        footer: { text: 'MU Party Watchdog • Recordatorio automático cada 3 min' },
         timestamp: new Date().toISOString()
-      }, false);
+      });
     }
 
-    // 4. Send reconnect notice to #1800
+    if (mapDeathAlerts.length > 0) {
+      await sendAlertMessage(cfg.alertsWebhookUrl, '💀 ALERTA MUERTE / CIUDAD', '@here 💀 **¡POSIBLE MUERTE EN PARTY!**', {
+        title: '💀 PERSONAJE EN SAFE ZONE / CIUDAD',
+        color: 0xdc2626,
+        description: mapDeathAlerts.join('\n'),
+        footer: { text: 'Detectado vía Mapa Público (/rankings/onlineplayers/)' },
+        timestamp: new Date().toISOString()
+      });
+    }
+
     if (reconnectNotices.length > 0) {
-      await fetch(cfg.alertsWebhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: '✅ MU Party Watchdog',
-          embeds: [{
-            title: '🟢 Reconexión Confirmada',
-            color: 0x10b981,
-            description: reconnectNotices.join('\n'),
-            timestamp: new Date().toISOString()
-          }]
-        })
-      }).catch(() => {});
+      await sendAlertMessage(cfg.alertsWebhookUrl, '✅ MU Party Watchdog', null, {
+        title: '🟢 Reconexión Confirmada',
+        color: 0x10b981,
+        description: reconnectNotices.join('\n'),
+        timestamp: new Date().toISOString()
+      });
     }
 
-    // 5. Send /offlevel renewal alert (< 1 hour left) to #1800
     if (offlevelWarnings.length > 0) {
-      await fetch(cfg.alertsWebhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: '⏰ MU Offlevel Monitor',
-          content: '@here ⏰ **RENOVAR `/offlevel` PRONTO**',
-          embeds: [{
-            title: '⏰ Tiempo de /offlevel por agotarse (≤ 1 hora)',
-            color: 0xf97316,
-            description: offlevelWarnings.join('\n'),
-            timestamp: new Date().toISOString()
-          }]
-        })
-      }).catch(() => {});
+      await sendAlertMessage(cfg.alertsWebhookUrl, '⏰ MU Offlevel Monitor', '@here ⏰ **RENOVAR `/offlevel` PRONTO**', {
+        title: '⏰ Tiempo de /offlevel por agotarse (≤ 1 hora)',
+        color: 0xf97316,
+        description: offlevelWarnings.join('\n'),
+        timestamp: new Date().toISOString()
+      });
     }
 
-    // 6. Send VIP expiry warning to #1800
     if (vipWarnings.length > 0) {
-      await fetch(cfg.alertsWebhookUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: '⏳ MU Party Watchdog',
-          embeds: [{
-            title: '⏳ Aviso de Vencimiento de VIP',
-            color: 0xf59e0b,
-            description: vipWarnings.join('\n'),
-            timestamp: new Date().toISOString()
-          }]
-        })
-      }).catch(() => {});
+      await sendAlertMessage(cfg.alertsWebhookUrl, '⏳ MU Party Watchdog', null, {
+        title: '⏳ Aviso de Vencimiento de VIP',
+        color: 0xf59e0b,
+        description: vipWarnings.join('\n'),
+        timestamp: new Date().toISOString()
+      });
     }
 
-    // Save state
+    // STEP 5: Persist state & sync sanitized status to Render
     const newState = {
       lastCheckAt: new Date().toISOString(),
+      lastPublicCut: pubScan.cutTime || prevState.lastPublicCut,
       liveMessageId,
+      wafPausedUntil: 0,
       accounts: {}
     };
     for (const r of results) {
-      const prev = prevState.accounts ? prevState.accounts[r.character] : null;
-      newState.accounts[r.character] = r.ok ? r : (prev || r);
+      newState.accounts[r.character] = r;
     }
     saveState(newState);
 
-    // Sync sanitized status to Render Web Dashboard
     const sanitized = results.map(r => ({
       character: r.character,
       online: r.online,
       statusText: r.statusText,
       server: r.server,
+      map: r.map,
       vipText: r.vipText,
       vipHoursLeft: r.vipHoursLeft,
       checkedAt: r.checkedAt
@@ -578,23 +734,34 @@ async function runCheckCycle() {
     await pushLiveStatusToRender(sanitized, liveMessageId);
 
     const timeStr = new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    console.log(`[${timeStr}] Live Check (${results.filter(r => r.online).length}/${results.length} Online): ${results.map(r => `${r.character}:${r.statusText}(${r.server})`).join(' | ')}`);
+    console.log(`[${timeStr}] 🛡️ Hybrid Check (${results.filter(r => r.online).length}/${results.length} Online | /usercp calls: ${userCpCallsThisCycle} | cut: ${pubScan.cutTime || '-'})`);
   } finally {
     isChecking = false;
   }
 }
 
+// Schedule next check with organic human jitter (3m 45s to 5m 15s) instead of robotic exact clock intervals
+function scheduleNextHybridCheck() {
+  const delayMs = randomBetween(PUBLIC_POLL_BASE_MS - PUBLIC_POLL_JITTER_MS, PUBLIC_POLL_BASE_MS + PUBLIC_POLL_JITTER_MS);
+  console.log(`⏱️  Próximo chequeo público programado en ${Math.round(delayMs / 1000)}s (Modo Seguro Anti-WAF)...`);
+  setTimeout(async () => {
+    try {
+      await runHybridCheckCycle();
+    } catch (e) {
+      console.error('Hybrid Watchdog loop error:', e.message);
+    }
+    scheduleNextHybridCheck();
+  }, delayMs);
+}
+
 const isWatchMode = process.argv.includes('--watch');
 if (isWatchMode) {
-  const cfg = loadAccountsConfig();
-  const intervalMs = Math.max(20, cfg.pollIntervalSeconds || 30) * 1000;
-  console.log(`📡 MU Live Party Monitor started (updating every ${intervalMs / 1000}s)...`);
-  runCheckCycle().catch(console.error);
-  setInterval(() => {
-    runCheckCycle().catch(console.error);
-  }, intervalMs);
+  console.log(`🛡️ MU Party Watchdog [MODO HÍBRIDO SEGURO ANTI-WAF] iniciado (${NODE_ID})...`);
+  runHybridCheckCycle()
+    .catch(console.error)
+    .finally(() => scheduleNextHybridCheck());
 } else {
-  runCheckCycle().catch(err => {
+  runHybridCheckCycle().catch(err => {
     console.error('Watchdog error:', err);
     process.exit(0);
   });
