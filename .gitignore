@@ -6,5 +6,7 @@ data/sessions.secret.json
 data/watchdog-state.json
 data/pvp-radar-state.json
 data/bol-learning.json
+data/sheets.secret.json
+data/cuts-audit.csv
 *.log
 .DS_Store

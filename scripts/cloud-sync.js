@@ -6,9 +6,16 @@ const REMOTE_SYNC_URL = process.env.REMOTE_SYNC_URL || ''; // Optional: leave em
 const ADMIN_PIN = process.env.ADMIN_PIN || '1800';
 const DEFAULT_WEBHOOK_B64 = 'aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU3MzQ5MjQxODE1MjYzMjQyMC9mTGFVdHdfQmo3aHhaU0Y1cTUxUHlRN0FmOHlVN1AzWjZ5aGxXMFUwN3phOF9VWWZzSlZYNDctcWs1YkwyZ2N1YnVRRw==';
 const DISCORD_WEBHOOK_URL = process.env.DISCORD_WEBHOOK_URL || Buffer.from(DEFAULT_WEBHOOK_B64, 'base64').toString('utf8');
+
 const LOCAL_HISTORY_FILE = path.join(__dirname, '..', 'data', 'history.json');
 const PVP_STATE_FILE = path.join(__dirname, '..', 'data', 'pvp-radar-state.json');
 const BOL_LEARNING_FILE = path.join(__dirname, '..', 'data', 'bol-learning.json');
+const SHEETS_SECRET_FILE = path.join(__dirname, '..', 'data', 'sheets.secret.json');
+const CSV_AUDIT_FILE = path.join(__dirname, '..', 'data', 'cuts-audit.csv');
+
+// Empirical Season 22 level EXP scaling (~1.8% more EXP required per level around Lvl 1750-1800)
+const LEVEL_EXP_GROWTH = 1.018;
+const REF_LEVEL = 1755;
 
 let lastSentDiscordCut = null;
 let firstSeenNewCutValue = null;
@@ -38,11 +45,11 @@ const PARTY_4 = ['Emito', 'DrHouse', 'Araqiel', 'ShukaKu', 'heydeNz'];
 const PARTY_5 = ['SeitanMoon', 'VanessaLEM', 'xXCaRLoXx', 'NECROSIS', 'DmMakenso'];
 
 const TRACKED_PARTIES = [
-  { id: 'myParty', label: 'Mi Party', shortLabel: 'Mi Party', emoji: '🛡️', members: FIXED_PARTY },
-  { id: 'rival',   label: 'Party Rival', shortLabel: 'Rival   ', emoji: '⚔️', members: PARTY_RIVAL },
-  { id: 'party3',  label: 'Party 3', shortLabel: 'Party 3 ', emoji: '🎯', members: PARTY_3 },
-  { id: 'party4',  label: 'Party 4', shortLabel: 'Party 4 ', emoji: '🎯', members: PARTY_4 },
-  { id: 'party5',  label: 'Party 5', shortLabel: 'Party 5 ', emoji: '🎯', members: PARTY_5 }
+  { id: 'myParty', label: 'Mi Party', shortLabel: 'MiParty', emoji: '🛡️', members: FIXED_PARTY },
+  { id: 'rival',   label: 'Party Rival', shortLabel: 'Rival  ', emoji: '⚔️', members: PARTY_RIVAL },
+  { id: 'party3',  label: 'Party 3', shortLabel: 'Party 3', emoji: '🎯', members: PARTY_3 },
+  { id: 'party4',  label: 'Party 4', shortLabel: 'Party 4', emoji: '🎯', members: PARTY_4 },
+  { id: 'party5',  label: 'Party 5', shortLabel: 'Party 5', emoji: '🎯', members: PARTY_5 }
 ];
 
 const PVP_SERVERS = new Set(['MTM-1', 'MTM-2', 'MTM-3']);
@@ -61,7 +68,7 @@ const CLASSES = [
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-// --- LOCAL HISTORY HELPERS (100% AUTONOMOUS, NO RENDER REQUIRED) ---
+// --- LOCAL STORAGE HELPERS ---
 function loadLocalHistory() {
   if (!fs.existsSync(LOCAL_HISTORY_FILE)) {
     return { snapshots: [], latestPlayers: [], lastWebUpdate: null, lastDiscordNotifiedCut: null };
@@ -93,6 +100,24 @@ function savePvpRadarState(st) {
   fs.writeFileSync(PVP_STATE_FILE, JSON.stringify(st, null, 2));
 }
 
+function loadSheetsConfig() {
+  if (process.env.GOOGLE_SHEETS_WEBHOOK_URL) {
+    return {
+      webhookUrl: process.env.GOOGLE_SHEETS_WEBHOOK_URL.trim(),
+      secret: process.env.GOOGLE_SHEETS_SECRET || 'MTM1800'
+    };
+  }
+  if (!fs.existsSync(SHEETS_SECRET_FILE)) return null;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(SHEETS_SECRET_FILE, 'utf8'));
+    if (cfg && cfg.webhookUrl && cfg.webhookUrl.startsWith('http')) {
+      return { webhookUrl: cfg.webhookUrl.trim(), secret: cfg.secret || 'MTM1800' };
+    }
+  } catch (e) {}
+  return null;
+}
+
+// --- DATE, MATH & LEVEL-SCALING HELPERS ---
 function parseWebCutDate(webUpdateTimeStr, fallbackIso) {
   if (typeof webUpdateTimeStr === 'string') {
     const m = webUpdateTimeStr.match(/(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s*(\d{1,2}):(\d{2})/);
@@ -108,7 +133,27 @@ function getCutGapHours(snapA, snapB) {
   const dA = parseWebCutDate(snapA.webUpdateTime, snapA.timestamp);
   const dB = parseWebCutDate(snapB.webUpdateTime, snapB.timestamp);
   if (!dA || !dB) return 1.0;
-  return Math.max(0.2, Math.abs(dB - dA) / 3600000);
+  return Math.max(0.0, Math.abs(dB - dA) / 3600000);
+}
+
+// Exact per-class elapsed hours between two snapshots (fixes MTM staggered class cache drift!)
+function getExactClassGapHours(category, prevSnap, currClassCutTimes, fallbackCutTime, fallbackGapHours) {
+  if (!prevSnap) return fallbackGapHours || 1.0;
+  const currClassCut = (currClassCutTimes && category && currClassCutTimes[category]) || null;
+  const prevClassCut = (prevSnap.classCutTimes && category && prevSnap.classCutTimes[category]) || null;
+
+  if (currClassCut && prevClassCut) {
+    if (currClassCut === prevClassCut) {
+      return 0; // Stale class cache did not advance at all!
+    }
+    const dPrev = parseWebCutDate(prevClassCut, prevSnap.timestamp);
+    const dCurr = parseWebCutDate(currClassCut, new Date().toISOString());
+    if (dPrev && dCurr) {
+      const h = Math.abs(dCurr - dPrev) / 3600000;
+      if (h >= 0.25 && h <= 4.0) return h;
+    }
+  }
+  return fallbackGapHours > 0 ? fallbackGapHours : 1.0;
 }
 
 function clamp(val, min, max) {
@@ -129,33 +174,54 @@ function computePercentile(values, p) {
   return arr[idx];
 }
 
-// --- ROBUST PARTY BASELINE (MEDIAN OF ACTIVE MEMBERS) ---
-function computeGroupBaselineDelta(deltas) {
-  const positive = deltas.filter(d => typeof d === 'number' && d > 0.10);
+// Convert a player's %/h at `fromLevel` to equivalent %/h at `toLevel`
+function levelAdjustRate(rate, fromLevel, toLevel) {
+  if (!rate || !fromLevel || !toLevel) return rate;
+  const diff = clamp(fromLevel - toLevel, -25, 25);
+  return rate * Math.pow(LEVEL_EXP_GROWTH, diff);
+}
+
+function computeGroupBaseline(values) {
+  const positive = values.filter(d => typeof d === 'number' && d > 0.10);
   const med = computeMedian(positive);
   return med === null ? null : Number(med.toFixed(2));
 }
 
+function getPartyIdForPlayer(lowerName) {
+  for (const grp of TRACKED_PARTIES) {
+    if (grp.members.some(m => m.toLowerCase() === lowerName)) return grp.id;
+  }
+  return null;
+}
+
+function getPartyLabel(partyId) {
+  const found = TRACKED_PARTIES.find(g => g.id === partyId);
+  return found ? found.label : 'Otros';
+}
+
 // =========================================================================
-// ADAPTIVE SELF-IMPROVING BOL ENGINE (Persisted in data/bol-learning.json)
-// Learns from every valid hourly cut:
-//   1. Global natural noise floor (P95 of normal within-party spread)
-//   2. Per-player natural EXP ratio & sigma (e.g., main killer vs support)
-//   3. Per-party normal relative pace vs the other 4 parties (catches mass-BOL
-//      when 3-5 members pop BOL together, while staying immune to 2x EXP events!)
+// ADAPTIVE SELF-IMPROVING BOL ENGINE v2 (Persisted in data/bol-learning.json)
+//   1. Works on EXACT per-class hourly rates (%/h) & level-normalized EXP
+//   2. Learns per-player natural ratio & sigma (killer vs support)
+//   3. Learns per-party normal relative pace vs the other 4 parties (catches mass-BOL
+//      while staying immune to global 2x EXP / Happy Hour events!)
+//   4. Detects partial/sustained mid-cut BOL (2 consecutive cuts >= +7%)
+//   5. Tracks rolling 24-hour BOL count per player & per party
 // =========================================================================
 function createDefaultBolLearning() {
   return {
-    version: 1,
+    version: 2,
     processedCuts: [],
     cutsLearned: 0,
     normalSpreads: [],
     players: {},
     parties: {},
+    lastExcess: {},
+    bolEvents: [],
     calibratedThresholds: {
-      minRatio: 1.14,
-      bol100Ratio: 1.22,
-      bol200Ratio: 1.38,
+      minRatio: 1.135,
+      bol100Ratio: 1.215,
+      bol200Ratio: 1.375,
       absFactor: 0.11
     }
   };
@@ -188,6 +254,11 @@ function saveBolLearning(model) {
   if (model.normalSpreads && model.normalSpreads.length > 300) {
     model.normalSpreads = model.normalSpreads.slice(-300);
   }
+  // Prune bolEvents older than 30h to keep file compact
+  const cutoff = Date.now() - (30 * 3600 * 1000);
+  if (Array.isArray(model.bolEvents)) {
+    model.bolEvents = model.bolEvents.filter(ev => (ev.ts || 0) >= cutoff);
+  }
   fs.writeFileSync(BOL_LEARNING_FILE, JSON.stringify(model, null, 2));
 }
 
@@ -195,69 +266,134 @@ function recalibrateBolThresholds(model) {
   const spreads = model.normalSpreads || [];
   if (spreads.length < 20) {
     model.calibratedThresholds = {
-      minRatio: 1.14,
-      bol100Ratio: 1.22,
-      bol200Ratio: 1.38,
+      minRatio: 1.135,
+      bol100Ratio: 1.215,
+      bol200Ratio: 1.375,
       absFactor: 0.11
     };
     return;
   }
   const p95 = computePercentile(spreads, 0.95) || 0.05;
-  // Tighter variance -> sharper detection (down to 1.115x); noisy MU variance -> safer margin (up to 1.165x)
   const minRatio = Number(clamp(1 + Math.max(0.115, p95 * 1.25 + 0.03), 1.115, 1.165).toFixed(3));
   const bol100Ratio = Number(Math.max(1.21, minRatio + 0.08).toFixed(3));
   const bol200Ratio = Number(Math.max(1.37, minRatio + 0.24).toFixed(3));
   const absFactor = Number(clamp(Math.max(0.085, p95 * 1.20 + 0.025), 0.085, 0.13).toFixed(3));
-
   model.calibratedThresholds = { minRatio, bol100Ratio, bol200Ratio, absFactor };
 }
 
-function getPartyIdForPlayer(lowerName) {
-  for (const grp of TRACKED_PARTIES) {
-    if (grp.members.some(m => m.toLowerCase() === lowerName)) return grp.id;
+function recordBolEvents(model, cutId, cutDateMs, enrichedPlayers) {
+  if (!Array.isArray(model.bolEvents)) model.bolEvents = [];
+  const existingKeys = new Set(model.bolEvents.map(e => `${e.cutId}|${e.playerKey}`));
+  const ts = cutDateMs || Date.now();
+  for (const p of enrichedPlayers) {
+    if (!p.activeBol) continue;
+    const pk = p.name.toLowerCase();
+    const dedupKey = `${cutId}|${pk}`;
+    if (existingKeys.has(dedupKey)) continue;
+    model.bolEvents.push({
+      cutId,
+      ts,
+      playerKey: pk,
+      name: p.name,
+      partyId: p.partyId || null,
+      tier: p.activeBol.tier,
+      boostPct: p.activeBol.boostPct
+    });
+    existingKeys.add(dedupKey);
   }
-  return null;
 }
 
-// Feed a completed hourly cut (prevSnap -> currPlayersMap) into the self-learning model
-function learnFromCut(model, cutId, prevPlayersMap, currPlayersMap, gapHours) {
-  if (!cutId || !prevPlayersMap || !currPlayersMap) return false;
-  if (model.processedCuts.includes(cutId)) return false;
-  if (gapHours < 0.35 || gapHours > 2.2) return false;
+function computeBol24hCounts(model, refTimeMs, currentEnriched = []) {
+  const nowMs = refTimeMs || Date.now();
+  const windowStart = nowMs - (24 * 3600 * 1000);
+  const byPlayer = {};
+  const byParty = { myParty: 0, rival: 0, party3: 0, party4: 0, party5: 0 };
+  const counted = new Set();
 
-  const partyDeltas = {};
+  for (const ev of (model.bolEvents || [])) {
+    if ((ev.ts || 0) < windowStart || (ev.ts || 0) > nowMs + 60000) continue;
+    const dedup = `${ev.cutId}|${ev.playerKey}`;
+    if (counted.has(dedup)) continue;
+    counted.add(dedup);
+    byPlayer[ev.playerKey] = (byPlayer[ev.playerKey] || 0) + 1;
+    if (ev.partyId && byParty[ev.partyId] !== undefined) {
+      byParty[ev.partyId] += 1;
+    }
+  }
+
+  // Include current cut BOLs if not yet recorded in model.bolEvents
+  for (const p of currentEnriched) {
+    if (!p.activeBol) continue;
+    const pk = p.name.toLowerCase();
+    const dedup = `${p._cutId || 'curr'}|${pk}`;
+    if (counted.has(dedup)) continue;
+    counted.add(dedup);
+    byPlayer[pk] = (byPlayer[pk] || 0) + 1;
+    if (p.partyId && byParty[p.partyId] !== undefined) {
+      byParty[p.partyId] += 1;
+    }
+  }
+
+  return { byPlayer, byParty };
+}
+
+// Feed a completed hourly cut into the self-learning model (using exact per-class hourly rates & level scaling!)
+function learnFromCut(model, cutId, prevSnap, currPlayersMap, currClassCutTimes, fallbackGapHours) {
+  if (!cutId || !prevSnap || !prevSnap.players || !currPlayersMap) return false;
+  if (model.processedCuts.includes(cutId)) return false;
+  if (fallbackGapHours < 0.35 || fallbackGapHours > 2.2) return false;
+
+  const prevPlayersMap = prevSnap.players;
   const partyRates = {};
+  const partyNormRates = {}; // Level-normalized to REF_LEVEL for fair cross-party pace comparison
+  const partyMedLevels = {};
+  const partyDeltas = {};
 
   for (const grp of TRACKED_PARTIES) {
+    const memberRates = [];
     const memberDeltas = [];
+    const memberLevels = [];
     for (const m of grp.members) {
       const k = m.toLowerCase();
       const curr = currPlayersMap[k];
       const prev = prevPlayersMap[k];
       if (curr && prev) {
+        const gHours = getExactClassGapHours(curr.category, prevSnap, currClassCutTimes, cutId, fallbackGapHours);
+        if (gHours < 0.25 || gHours > 2.5) continue;
         const d = Number(((curr.score - prev.score) * 100).toFixed(2));
-        if (d > 0.10 && d < 15.0) memberDeltas.push(d);
+        if (d > 0.10 && d < 15.0) {
+          const rate = d / gHours;
+          memberDeltas.push(d);
+          memberRates.push(rate);
+          if (curr.totalLevel) memberLevels.push(curr.totalLevel);
+        }
       }
     }
-    const base = computeGroupBaselineDelta(memberDeltas);
-    if (base && base > 0.15) {
-      partyDeltas[grp.id] = base;
-      partyRates[grp.id] = Number((base / gapHours).toFixed(3));
+    const baseRate = computeGroupBaseline(memberRates);
+    const baseDelta = computeGroupBaseline(memberDeltas);
+    const medLvl = computeMedian(memberLevels) || REF_LEVEL;
+    if (baseRate && baseRate > 0.12) {
+      partyRates[grp.id] = baseRate;
+      partyDeltas[grp.id] = baseDelta || baseRate;
+      partyMedLevels[grp.id] = medLvl;
+      partyNormRates[grp.id] = levelAdjustRate(baseRate, medLvl, REF_LEVEL);
     }
   }
 
-  const activeRates = Object.values(partyRates);
-  const serverMedianRate = computeMedian(activeRates);
-  if (!serverMedianRate || serverMedianRate <= 0.10) return false;
+  const activeNormRates = Object.values(partyNormRates);
+  const serverMedianNormRate = computeMedian(activeNormRates);
+  if (!serverMedianNormRate || serverMedianNormRate <= 0.10) return false;
 
-  const currentMinRatio = (model.calibratedThresholds && model.calibratedThresholds.minRatio) || 1.14;
+  const currentMinRatio = (model.calibratedThresholds && model.calibratedThresholds.minRatio) || 1.135;
 
-  // 1. Update per-party relative pace (only on normal cuts, excluding crashes or mass-BOL spikes)
+  // 1. Update per-party level-adjusted relative pace
   for (const grp of TRACKED_PARTIES) {
+    const normRate = partyNormRates[grp.id];
     const rate = partyRates[grp.id];
     const delta = partyDeltas[grp.id];
-    if (!rate) continue;
-    const rel = rate / serverMedianRate;
+    if (!normRate || !rate) continue;
+
+    const rel = normRate / serverMedianNormRate;
     const prevP = model.parties[grp.id] || { relPace: rel, samples: 0, lastRate: rate, lastDelta: delta, lastCut: cutId };
     const isStablePace = prevP.samples < 3 || (rel >= prevP.relPace * 0.82 && rel <= prevP.relPace * 1.14);
     if (isStablePace) {
@@ -271,26 +407,31 @@ function learnFromCut(model, cutId, prevPlayersMap, currPlayersMap, gapHours) {
     model.parties[grp.id] = prevP;
   }
 
-  // 2. Update per-player natural ratio, variance, and global normal noise spreads
-  const serverMedianDelta = serverMedianRate * gapHours;
+  // 2. Update per-player natural ratio, sigma, and global normal noise spreads (level-adjusted!)
   for (const [k, curr] of Object.entries(currPlayersMap)) {
     const prev = prevPlayersMap[k];
     if (!prev) continue;
+    const gHours = getExactClassGapHours(curr.category, prevSnap, currClassCutTimes, cutId, fallbackGapHours);
+    if (gHours < 0.25 || gHours > 2.5) continue;
+
     const delta = Number(((curr.score - prev.score) * 100).toFixed(2));
     if (delta <= 0.15 || delta > 15.0) continue;
+    const rate = delta / gHours;
 
     const pid = getPartyIdForPlayer(k);
-    const refBase = pid ? partyDeltas[pid] : serverMedianDelta;
-    if (!refBase || refBase <= 0.15) continue;
+    const refBaseRate = pid ? partyRates[pid] : levelAdjustRate(serverMedianNormRate, REF_LEVEL, curr.totalLevel || REF_LEVEL);
+    const refLvl = pid ? (partyMedLevels[pid] || curr.totalLevel || REF_LEVEL) : (curr.totalLevel || REF_LEVEL);
+    if (!refBaseRate || refBaseRate <= 0.12) continue;
 
-    const rawRatio = delta / refBase;
-    // Exclude DCs/pauses (< 0.86) and potential 50%+ BOLs (>= 1.11) so outliers NEVER inflate the normal noise floor
+    const levelExpectedBase = levelAdjustRate(refBaseRate, refLvl, curr.totalLevel || refLvl);
+    const rawRatio = rate / levelExpectedBase;
+
+    // Exclude DCs/pauses (< 0.86) and potential 50%+ BOLs (>= 1.11) so outliers never poison the baseline
     if (rawRatio < 0.86 || rawRatio >= Math.min(1.11, currentMinRatio - 0.01)) continue;
 
     const ps = model.players[k] || { normalRatio: 1.0, ratioVariance: 0.0005, samples: 0 };
     const prevExpectedRatio = ps.samples >= 4 ? clamp(ps.normalRatio, 0.92, 1.08) : 1.0;
 
-    // Record positive natural deviation for tracked party members to self-calibrate noise floor
     if (pid) {
       const adjSpread = (rawRatio / prevExpectedRatio) - 1;
       if (adjSpread >= 0 && adjSpread < 0.105) {
@@ -316,7 +457,7 @@ function learnFromCut(model, cutId, prevPlayersMap, currPlayersMap, gapHours) {
   return true;
 }
 
-// Bootstrap-train the model from existing historical snapshots in data/history.json on first run
+// Bootstrap-train the model from existing historical snapshots in data/history.json
 function ensureBootstrappedBolModel(localHist, excludeCutId) {
   const model = loadBolLearning();
   const uniqueSnaps = [];
@@ -332,7 +473,7 @@ function ensureBootstrappedBolModel(localHist, excludeCutId) {
     const prevS = uniqueSnaps[i - 1];
     const currS = uniqueSnaps[i];
     const gap = getCutGapHours(prevS, currS);
-    if (learnFromCut(model, currS.webUpdateTime, prevS.players, currS.players, gap)) {
+    if (learnFromCut(model, currS.webUpdateTime, prevS, currS.players, currS.classCutTimes || null, gap)) {
       learnedNow++;
     }
   }
@@ -342,50 +483,74 @@ function ensureBootstrappedBolModel(localHist, excludeCutId) {
   return model;
 }
 
-// Classify BOL using the adaptive self-improving model
-function classifyBolAdaptive(deltaExp, partyBase, playerKey, isTrackedParty, gapHours, model, massBolDeinflatedBase = null) {
-  if (!deltaExp || deltaExp <= 0.15 || deltaExp > 15.0 || gapHours > 2.2) {
-    return null;
+// Classify BOL using exact hourly rate, level adjustment, adaptive thresholds, AND 2-cut partial-BOL streak!
+function classifyBolAdaptive(params) {
+  const {
+    hourlyRate, deltaExp, refBaseRate, refLevel, playerLevel, playerKey,
+    isTrackedParty, gapHours, cutId, cutDateMs, model, massBolDeinflatedRate
+  } = params;
+
+  if (!hourlyRate || !deltaExp || deltaExp <= 0.15 || deltaExp > 15.0 || gapHours <= 0 || gapHours > 2.2) {
+    return { bol: null, adjRatio: 1.0, expectedRate: refBaseRate || 0 };
   }
 
-  const effectiveBase = massBolDeinflatedBase || partyBase;
-  if (!effectiveBase || effectiveBase <= 0.12) return null;
+  const effectiveBaseRate = massBolDeinflatedRate || refBaseRate;
+  if (!effectiveBaseRate || effectiveBaseRate <= 0.12) {
+    return { bol: null, adjRatio: 1.0, expectedRate: 0 };
+  }
 
-  const th = (model && model.calibratedThresholds) || { minRatio: 1.14, bol100Ratio: 1.22, bol200Ratio: 1.38, absFactor: 0.11 };
+  const th = (model && model.calibratedThresholds) || { minRatio: 1.135, bol100Ratio: 1.215, bol200Ratio: 1.375, absFactor: 0.11 };
   const ps = model && model.players ? model.players[playerKey] : null;
 
-  // Apply learned individual player bias once enough normal cuts are observed (clamped safely to [0.92, 1.09])
-  const learnedBias = (ps && ps.samples >= 5) ? clamp(ps.normalRatio, 0.92, 1.09) : 1.0;
-  const expectedDelta = effectiveBase * learnedBias;
+  // Apply level curve adjustment + learned individual killer/support bias
+  const levelAdjustedBase = levelAdjustRate(effectiveBaseRate, refLevel || REF_LEVEL, playerLevel || refLevel || REF_LEVEL);
+  const learnedBias = (ps && ps.samples >= 5) ? clamp(ps.normalRatio, 0.92, 1.08) : 1.0;
+  const expectedRate = levelAdjustedBase * learnedBias;
 
-  const adjRatio = deltaExp / expectedDelta;
-  const absExcess = deltaExp - expectedDelta;
+  const adjRatio = hourlyRate / expectedRate;
+  const absExcessRate = hourlyRate - expectedRate;
 
-  // Adaptive scale-invariant absolute dead-band (scales cleanly from Lvl 1750 to Lvl 1795 and 2x events!)
   const minRatioReq = isTrackedParty ? th.minRatio : Math.min(1.22, th.minRatio + 0.03);
-  const minAbsReq = Math.max(0.06, Math.min(0.18, expectedDelta * (isTrackedParty ? th.absFactor : th.absFactor + 0.02)));
+  const minAbsRateReq = Math.max(0.06, Math.min(0.18, expectedRate * (isTrackedParty ? th.absFactor : th.absFactor + 0.02)));
 
-  if (absExcess < minAbsReq || adjRatio < minRatioReq) {
-    return null;
-  }
-
-  // Statistical Z-score check for borderline 50% BOL once player has a solid history (>= 6 cuts)
-  if (ps && ps.samples >= 6 && adjRatio < th.bol100Ratio) {
+  // Check single-cut full BOL
+  let isFullBol = (absExcessRate >= minAbsRateReq && adjRatio >= minRatioReq);
+  if (isFullBol && ps && ps.samples >= 6 && adjRatio < th.bol100Ratio) {
     const sigma = Math.max(0.020, Math.sqrt(ps.ratioVariance || 0.0005));
     const zScore = (adjRatio - 1) / sigma;
-    if (zScore < 2.6) {
-      return null;
+    if (zScore < 2.6) isFullBol = false;
+  }
+
+  if (isFullBol) {
+    const boostPct = Math.round((adjRatio - 1) * 100);
+    if (adjRatio >= th.bol200Ratio) {
+      return { bol: { tier: '200%', shortTag: '💠200%', boostPct, ratio: Number(adjRatio.toFixed(2)), isPartial: false }, adjRatio, expectedRate };
+    }
+    if (adjRatio >= th.bol100Ratio) {
+      return { bol: { tier: '100%', shortTag: '💠100%', boostPct, ratio: Number(adjRatio.toFixed(2)), isPartial: false }, adjRatio, expectedRate };
+    }
+    return { bol: { tier: '50%', shortTag: '💠50%', boostPct, ratio: Number(adjRatio.toFixed(2)), isPartial: false }, adjRatio, expectedRate };
+  }
+
+  // Check Partial/Sustained Mid-Cut BOL (e.g. BOL 50% popped at :30 -> +7..10% in 2 consecutive cuts!)
+  const prevEx = model && model.lastExcess ? model.lastExcess[playerKey] : null;
+  if (isTrackedParty && prevEx && prevEx.cutId !== cutId && cutDateMs && prevEx.ts) {
+    const hoursBetween = (cutDateMs - prevEx.ts) / 3600000;
+    if (hoursBetween >= 0.4 && hoursBetween <= 2.3) {
+      const currExPct = adjRatio - 1;
+      const prevExPct = (prevEx.adjRatio || 1) - 1;
+      if (currExPct >= 0.065 && prevExPct >= 0.065 && absExcessRate >= 0.05 && (currExPct + prevExPct) >= (minRatioReq - 1) * 1.15) {
+        const boostPct = Math.round(currExPct * 100);
+        return {
+          bol: { tier: '50%*', shortTag: '💠50*', boostPct, ratio: Number(adjRatio.toFixed(2)), isPartial: true },
+          adjRatio,
+          expectedRate
+        };
+      }
     }
   }
 
-  const boostPct = Math.round((adjRatio - 1) * 100);
-  if (adjRatio >= th.bol200Ratio) {
-    return { tier: '200%', label: `⚡ BOL 200% (+${boostPct}%)`, boostPct, ratio: Number(adjRatio.toFixed(2)) };
-  }
-  if (adjRatio >= th.bol100Ratio) {
-    return { tier: '100%', label: `🔥 BOL 100% (+${boostPct}%)`, boostPct, ratio: Number(adjRatio.toFixed(2)) };
-  }
-  return { tier: '50%', label: `🧪 BOL 50% (+${boostPct}%)`, boostPct, ratio: Number(adjRatio.toFixed(2)) };
+  return { bol: null, adjRatio, expectedRate };
 }
 
 function parseClassHtml(html, category) {
@@ -429,42 +594,60 @@ function parseClassHtml(html, category) {
   return { players, webUpdateTime };
 }
 
-// --- BUILD LOCAL ANALYTICS (With Adaptive BOL + Previous-Cut Party Comparison!) ---
-function computeLocalDashboardState(topPlayers, prevSnap, prevPrevSnap, currCutTime, bolModel) {
+// --- BUILD LOCAL ANALYTICS (Precision Engine v2) ---
+function computeLocalDashboardState(topPlayers, prevSnap, prevPrevSnap, currCutTime, currClassCutTimes, bolModel) {
   const partySet = new Set(FIXED_PARTY.map(n => n.toLowerCase()));
   const rivalSet = new Set(PARTY_RIVAL.map(n => n.toLowerCase()));
   const p3Set = new Set(PARTY_3.map(n => n.toLowerCase()));
   const p4Set = new Set(PARTY_4.map(n => n.toLowerCase()));
   const p5Set = new Set(PARTY_5.map(n => n.toLowerCase()));
 
-  const gapHours = prevSnap
-    ? getCutGapHours(prevSnap, { webUpdateTime: currCutTime, timestamp: new Date().toISOString() })
+  const currCutDate = parseWebCutDate(currCutTime, new Date().toISOString());
+  const currCutDateMs = currCutDate ? currCutDate.getTime() : Date.now();
+
+  const globalGapHours = prevSnap
+    ? Math.max(0.2, getCutGapHours(prevSnap, { webUpdateTime: currCutTime, timestamp: new Date().toISOString() }))
     : 1.0;
 
-  const prevGapHours = (prevSnap && prevPrevSnap)
-    ? getCutGapHours(prevPrevSnap, prevSnap)
+  const prevGlobalGapHours = (prevSnap && prevPrevSnap)
+    ? Math.max(0.2, getCutGapHours(prevPrevSnap, prevSnap))
     : null;
 
   const enriched = topPlayers.map((p, idx) => {
     const k = p.name.toLowerCase();
     const prevP = prevSnap && prevSnap.players ? prevSnap.players[k] : null;
     const prevPrevP = prevPrevSnap && prevPrevSnap.players ? prevPrevSnap.players[k] : null;
+    const cat = p.category || (prevP && prevP.category) || null;
+
+    const exactGapHours = getExactClassGapHours(cat, prevSnap, currClassCutTimes, currCutTime, globalGapHours);
+    const exactMinutes = exactGapHours > 0 ? Math.round(exactGapHours * 60) : 0;
+    const isStaleClass = Boolean(prevSnap && exactGapHours === 0);
+
     const lastDeltaExp = prevP ? Number(((p.score - prevP.score) * 100).toFixed(2)) : 0;
-    const prevDeltaExp = (prevP && prevPrevP) ? Number(((prevP.score - prevPrevP.score) * 100).toFixed(2)) : null;
+    const hourlyRate = (prevP && exactGapHours > 0) ? Number((lastDeltaExp / exactGapHours).toFixed(2)) : 0;
+
+    let prevHourlyRate = null;
+    if (prevP && prevPrevP && prevGlobalGapHours && prevGlobalGapHours <= 2.5) {
+      const prevExactGap = getExactClassGapHours(cat, prevPrevSnap, prevSnap.classCutTimes || null, prevSnap.webUpdateTime, prevGlobalGapHours);
+      if (prevExactGap > 0.2) {
+        const prevDelta = Number(((prevP.score - prevPrevP.score) * 100).toFixed(2));
+        prevHourlyRate = Number((prevDelta / prevExactGap).toFixed(2));
+      }
+    }
 
     let droppedSharply = false;
-    if (prevP && lastDeltaExp <= 0.001 && p.totalLevel < 1800) {
+    if (prevP && !isStaleClass && lastDeltaExp <= 0.001 && p.totalLevel < 1800) {
       droppedSharply = true;
-    } else if (prevDeltaExp !== null && prevDeltaExp > 0.25 && prevGapHours && prevGapHours <= 2.5 && gapHours <= 2.5) {
-      const currRate = lastDeltaExp / gapHours;
-      const prevRate = prevDeltaExp / prevGapHours;
-      if (prevRate > 0 && ((currRate - prevRate) / prevRate) <= -0.25) {
+    } else if (prevHourlyRate !== null && prevHourlyRate > 0.25 && exactGapHours > 0 && exactGapHours <= 2.5) {
+      if (((hourlyRate - prevHourlyRate) / prevHourlyRate) <= -0.25) {
         droppedSharply = true;
       }
     }
 
     return {
       ...p,
+      category: cat || '-',
+      classCutTime: (currClassCutTimes && cat && currClassCutTimes[cat]) || currCutTime,
       raceRank: p.raceRank || (idx + 1),
       isParty: partySet.has(k),
       isRival: rivalSet.has(k),
@@ -473,93 +656,140 @@ function computeLocalDashboardState(topPlayers, prevSnap, prevPrevSnap, currCutT
       isParty5: p5Set.has(k),
       partyId: getPartyIdForPlayer(k),
       lastDeltaExp,
-      prevDeltaExp,
-      droppedSharply
+      hourlyRate,
+      prevHourlyRate,
+      exactGapHours,
+      exactMinutes,
+      isStaleClass,
+      droppedSharply,
+      _cutId: currCutTime
     };
   });
 
-  // Compute current and previous base EXP + hourly rates for all 5 tracked parties
-  const partyBaseCurr = {};
-  const partyBasePrev = {};
-  const partyRatesCurr = {};
+  // Compute current & previous Base Delta, Exact Hourly Rate (%/h), and Median Level per party
+  const partyBaseDeltaCurr = {};
+  const partyBaseRateCurr = {};
+  const partyNormRateCurr = {};
+  const partyMedLevelCurr = {};
+  const partyBaseRatePrev = {};
+  const partyBaseDeltaPrev = {};
 
   for (const grp of TRACKED_PARTIES) {
-    const currMemberDeltas = enriched.filter(p => p.partyId === grp.id).map(p => p.lastDeltaExp);
-    const currBase = computeGroupBaselineDelta(currMemberDeltas) || 0;
-    partyBaseCurr[grp.id] = currBase;
-    if (currBase > 0.10) {
-      partyRatesCurr[grp.id] = currBase / gapHours;
+    const members = enriched.filter(p => p.partyId === grp.id && !p.isStaleClass);
+    const currBaseDelta = computeGroupBaseline(members.map(p => p.lastDeltaExp)) || 0;
+    const currBaseRate = computeGroupBaseline(members.map(p => p.hourlyRate)) || 0;
+    const medLvl = computeMedian(members.map(p => p.totalLevel)) || REF_LEVEL;
+
+    partyBaseDeltaCurr[grp.id] = currBaseDelta;
+    partyBaseRateCurr[grp.id] = currBaseRate;
+    partyMedLevelCurr[grp.id] = medLvl;
+    if (currBaseRate > 0.10) {
+      partyNormRateCurr[grp.id] = levelAdjustRate(currBaseRate, medLvl, REF_LEVEL);
     }
 
-    let prevBase = null;
-    if (prevSnap && prevPrevSnap && prevSnap.players && prevPrevSnap.players) {
+    let prevRate = null;
+    let prevDelta = null;
+    if (prevSnap && prevPrevSnap && prevSnap.players && prevPrevSnap.players && prevGlobalGapHours && prevGlobalGapHours <= 2.5) {
+      const prevRates = [];
       const prevDeltas = [];
       for (const m of grp.members) {
         const k = m.toLowerCase();
-        if (prevSnap.players[k] && prevPrevSnap.players[k]) {
-          const d = Number(((prevSnap.players[k].score - prevPrevSnap.players[k].score) * 100).toFixed(2));
-          if (d > 0.10) prevDeltas.push(d);
+        const pCurr = prevSnap.players[k];
+        const pPrev = prevPrevSnap.players[k];
+        if (pCurr && pPrev) {
+          const pGap = getExactClassGapHours(pCurr.category, prevPrevSnap, prevSnap.classCutTimes || null, prevSnap.webUpdateTime, prevGlobalGapHours);
+          if (pGap >= 0.25 && pGap <= 2.5) {
+            const d = Number(((pCurr.score - pPrev.score) * 100).toFixed(2));
+            if (d > 0.10) {
+              prevDeltas.push(d);
+              prevRates.push(d / pGap);
+            }
+          }
         }
       }
-      prevBase = computeGroupBaselineDelta(prevDeltas);
+      prevRate = computeGroupBaseline(prevRates);
+      prevDelta = computeGroupBaseline(prevDeltas);
     }
-    partyBasePrev[grp.id] = prevBase;
+    partyBaseRatePrev[grp.id] = prevRate;
+    partyBaseDeltaPrev[grp.id] = prevDelta;
   }
 
-  // Server-wide median across the 5 parties (for solo players & mass-BOL de-inflation!)
-  const activePartyRates = Object.values(partyRatesCurr);
-  const serverMedianRate = computeMedian(activePartyRates) || 0;
-  const serverMedianDelta = Number((serverMedianRate * gapHours).toFixed(2));
+  // Server-wide level-normalized median rate across the 5 parties
+  const activeNormRates = Object.values(partyNormRateCurr);
+  const serverMedianNormRate = computeMedian(activeNormRates) || 0;
 
-  // Detect Mass-BOL per party (when 3-5 members of ONE party pop BOL together while other parties stayed normal)
-  const massBolDeinflated = {};
-  if (activePartyRates.length >= 3 && serverMedianRate > 0.10 && bolModel && bolModel.parties) {
+  // Detect Mass-BOL per party (3-5 members popping BOL together while other parties stayed normal)
+  const massBolDeinflatedRate = {};
+  if (activeNormRates.length >= 3 && serverMedianNormRate > 0.10 && bolModel && bolModel.parties) {
     for (const grp of TRACKED_PARTIES) {
       const learnedP = bolModel.parties[grp.id];
-      const currRate = partyRatesCurr[grp.id];
-      if (learnedP && learnedP.samples >= 5 && currRate) {
-        const currRelPace = currRate / serverMedianRate;
+      const currNorm = partyNormRateCurr[grp.id];
+      if (learnedP && learnedP.samples >= 5 && currNorm) {
+        const currRelPace = currNorm / serverMedianNormRate;
         if (currRelPace / learnedP.relPace >= 1.15) {
-          massBolDeinflated[grp.id] = Number((serverMedianRate * learnedP.relPace * gapHours).toFixed(2));
+          // Convert de-inflated rate back from REF_LEVEL to this party's median level
+          const deinfNorm = serverMedianNormRate * learnedP.relPace;
+          massBolDeinflatedRate[grp.id] = Number(levelAdjustRate(deinfNorm, REF_LEVEL, partyMedLevelCurr[grp.id]).toFixed(2));
         }
       }
     }
   }
 
-  // Classify BOL for every player using Adaptive Self-Improving Model
+  // Classify BOL for every player using Precision Engine v2
   enriched.forEach(p => {
     const k = p.name.toLowerCase();
     const isTracked = Boolean(p.partyId);
-    const grpBase = isTracked ? partyBaseCurr[p.partyId] : serverMedianDelta;
-    const deinflated = isTracked ? (massBolDeinflated[p.partyId] || null) : null;
-    p.activeBol = classifyBolAdaptive(p.lastDeltaExp, grpBase, k, isTracked, gapHours, bolModel, deinflated);
+    const refRate = isTracked
+      ? partyBaseRateCurr[p.partyId]
+      : levelAdjustRate(serverMedianNormRate, REF_LEVEL, p.totalLevel || REF_LEVEL);
+    const refLvl = isTracked ? partyMedLevelCurr[p.partyId] : (p.totalLevel || REF_LEVEL);
+    const deinf = isTracked ? (massBolDeinflatedRate[p.partyId] || null) : null;
+
+    const res = classifyBolAdaptive({
+      hourlyRate: p.hourlyRate,
+      deltaExp: p.lastDeltaExp,
+      refBaseRate: refRate,
+      refLevel: refLvl,
+      playerLevel: p.totalLevel,
+      playerKey: k,
+      isTrackedParty: isTracked,
+      gapHours: p.exactGapHours,
+      cutId: currCutTime,
+      cutDateMs: currCutDateMs,
+      model: bolModel,
+      massBolDeinflatedRate: deinf
+    });
+
+    p.activeBol = res.bol;
+    p.modelAdjRatio = Number((res.adjRatio || 1).toFixed(3));
+    p.partyBaseRate = Number((refRate || 0).toFixed(2));
   });
 
-  // Build Party Comparison stats (vs previous cut, rate-normalized so 58m vs 65m cuts never false-alarm!)
-  const partyComparisons = TRACKED_PARTIES.map(grp => {
-    const currBase = partyBaseCurr[grp.id] || 0;
-    const currRate = gapHours > 0 ? currBase / gapHours : 0;
+  // Compute 24h BOL counts (including current cut!)
+  const bol24h = computeBol24hCounts(bolModel, currCutDateMs, enriched);
+  enriched.forEach(p => {
+    p.bol24hCount = bol24h.byPlayer[p.name.toLowerCase()] || 0;
+  });
 
-    let prevBase = partyBasePrev[grp.id];
-    let prevRate = (prevBase !== null && prevGapHours && prevGapHours <= 2.5) ? (prevBase / prevGapHours) : null;
+  // --- PARTY COMPARISON WITH SERVER-WIDE EXP EVENT DETECTION ---
+  const rawPartyPctChanges = [];
+  const rawComparisons = TRACKED_PARTIES.map(grp => {
+    const currBase = partyBaseDeltaCurr[grp.id] || 0;
+    const currRate = partyBaseRateCurr[grp.id] || 0;
+    let prevRate = partyBaseRatePrev[grp.id];
+    let prevBase = partyBaseDeltaPrev[grp.id];
 
-    // Fallback to learned previous rate if only 1 snapshot exists in history.json
     if (prevRate === null && bolModel && bolModel.parties && bolModel.parties[grp.id] && bolModel.parties[grp.id].lastRate) {
       prevRate = bolModel.parties[grp.id].lastRate;
       prevBase = bolModel.parties[grp.id].lastDelta || prevRate;
     }
 
     let pctChange = null;
-    let status = 'neutral'; // 'severe' | 'warn' | 'ok' | 'surge' | 'neutral'
-    if (prevSnap && currBase <= 0.01) {
-      status = 'severe';
+    if (prevSnap && currRate <= 0.01) {
       pctChange = -100;
-    } else if (prevRate && prevRate > 0.05 && gapHours <= 2.5) {
+    } else if (prevRate && prevRate > 0.05 && globalGapHours <= 2.5) {
       pctChange = Math.round(((currRate - prevRate) / prevRate) * 100);
-      if (pctChange <= -15) status = 'severe';
-      else if (pctChange <= -7) status = 'warn';
-      else if (pctChange >= 12) status = 'surge';
-      else status = 'ok';
+      rawPartyPctChanges.push(pctChange);
     }
 
     return {
@@ -568,25 +798,62 @@ function computeLocalDashboardState(topPlayers, prevSnap, prevPrevSnap, currCutT
       shortLabel: grp.shortLabel,
       emoji: grp.emoji,
       currBase,
+      currRate,
       prevBase,
+      prevRate,
       pctChange,
-      status,
-      massBolDetected: Boolean(massBolDeinflated[grp.id])
+      massBolDetected: Boolean(massBolDeinflatedRate[grp.id]),
+      bol24h: bol24h.byParty[grp.id] || 0
     };
+  });
+
+  // Detect Global Server EXP Event (e.g. Happy Hour / 2x start or end affecting >= 3 parties together)
+  const serverTrendPct = rawPartyPctChanges.length >= 3 ? Math.round(computeMedian(rawPartyPctChanges)) : 0;
+  const dropsCount = rawPartyPctChanges.filter(v => v <= -12).length;
+  const surgesCount = rawPartyPctChanges.filter(v => v >= 12).length;
+  let globalEvent = null; // 'drop' | 'surge' | null
+  if (serverTrendPct <= -15 && dropsCount >= 3) globalEvent = 'drop';
+  else if (serverTrendPct >= 15 && surgesCount >= 3) globalEvent = 'surge';
+
+  const partyComparisons = rawComparisons.map(pc => {
+    let status = 'neutral';
+    let labelSuffix = 'sin ref.';
+    const relVsServer = pc.pctChange !== null ? (pc.pctChange - serverTrendPct) : 0;
+
+    if (prevSnap && pc.currRate <= 0.01) {
+      status = 'severe';
+      labelSuffix = 'CAÍDA 0%!';
+    } else if (pc.pctChange !== null) {
+      if (globalEvent === 'drop') {
+        if (relVsServer <= -12) { status = 'severe'; labelSuffix = `${pc.pctChange}% CAÍDA!`; }
+        else if (relVsServer <= -6) { status = 'warn'; labelSuffix = `${pc.pctChange}% bajó`; }
+        else { status = 'event_drop'; labelSuffix = `${pc.pctChange}% evento`; }
+      } else if (globalEvent === 'surge') {
+        if (relVsServer <= -15) { status = 'severe'; labelSuffix = `${pc.pctChange}% rezago!`; }
+        else if (relVsServer <= -8) { status = 'warn'; labelSuffix = `${pc.pctChange}% bajo`; }
+        else { status = 'surge'; labelSuffix = `+${pc.pctChange}% evento`; }
+      } else {
+        if (pc.pctChange <= -15) { status = 'severe'; labelSuffix = `${pc.pctChange}% CAÍDA!`; }
+        else if (pc.pctChange <= -7) { status = 'warn'; labelSuffix = `${pc.pctChange}% bajó`; }
+        else if (pc.pctChange >= 12) { status = 'surge'; labelSuffix = `+${pc.pctChange}%${pc.massBolDetected ? ' BOL' : ' subió'}`; }
+        else { status = 'ok'; labelSuffix = `${pc.pctChange >= 0 ? '+' : ''}${pc.pctChange}% ok`; }
+      }
+    }
+
+    return { ...pc, relVsServer, status, labelSuffix };
   });
 
   const partyMembers = enriched.filter(p => p.isParty).sort((a, b) => b.score - a.score);
   const competitors = enriched.filter(p => p.isRival).sort((a, b) => b.score - a.score);
 
-  // Detect real alerts (Level-Up, 0% EXP stagnation, Party EXP Drop, or Rival overtake)
+  // Detect real tactical alerts
   const alerts = [];
   if (prevSnap && prevSnap.players) {
-    // Party EXP drop alerts
     for (const pc of partyComparisons) {
-      if (pc.id === 'myParty' && pc.status === 'severe' && pc.prevBase) {
-        alerts.push(`🔴 **CAÍDA DE EXP en Mi Party:** Base cayó de \`+${pc.prevBase.toFixed(2)}%\` a \`+${pc.currBase.toFixed(2)}%\` (**${pc.pctChange}%** vs corte anterior). ¡Revisar spot/buffs!`);
-      } else if (pc.id !== 'myParty' && pc.status === 'severe' && pc.prevBase && pc.pctChange <= -20) {
-        alerts.push(`📉 **${pc.label}** perdió **${Math.abs(pc.pctChange)}%** de EXP base (\`+${pc.prevBase.toFixed(2)}%\` → \`+${pc.currBase.toFixed(2)}%\`).`);
+      if (pc.id === 'myParty' && pc.status === 'severe' && pc.prevRate) {
+        alerts.push(`🔴 **CAÍDA REAL en Mi Party:** Ritmo cayó de \`${pc.prevRate.toFixed(2)}%/h\` a \`${pc.currRate.toFixed(2)}%/h\` (**${pc.pctChange}%**). ¡Revisar spot/buffs!`);
+      } else if (pc.id !== 'myParty' && pc.status === 'severe' && pc.prevRate && pc.pctChange <= -20) {
+        alerts.push(`📉 **${pc.label}** sufrió caída real (**${pc.pctChange}%**): \`${pc.prevRate.toFixed(2)}%/h\` → \`${pc.currRate.toFixed(2)}%/h\`.`);
       }
     }
 
@@ -596,10 +863,11 @@ function computeLocalDashboardState(topPlayers, prevSnap, prevPrevSnap, currCutT
       if (pm.totalLevel > prevM.totalLevel) {
         alerts.push(`🎉 **${pm.name}** subió a **Nivel ${pm.totalLevel}** (${pm.masterExp.toFixed(2)}%)!`);
       }
-      if (pm.lastDeltaExp <= 0.001 && pm.totalLevel < 1800) {
+      if (!pm.isStaleClass && pm.lastDeltaExp <= 0.001 && pm.totalLevel < 1800) {
         alerts.push(`⚠️ **${pm.name}** ganó \`0.00%\` en este corte (Lvl ${pm.totalLevel} - ${pm.masterExp.toFixed(2)}%). ¡Verificar spot/DC!`);
       }
     }
+
     for (const r of enriched.slice(0, 30)) {
       if (r.isParty) continue;
       const prevR = prevSnap.players[r.name.toLowerCase()];
@@ -618,51 +886,36 @@ function computeLocalDashboardState(topPlayers, prevSnap, prevPrevSnap, currCutT
     competitors,
     leaderboard: enriched.slice(0, 100),
     partyComparisons,
-    partyIntel: {
-      myPartyBaseDelta: partyBaseCurr.myParty || 0,
-      rivalPartyBaseDelta: partyBaseCurr.rival || 0,
-      party3BaseDelta: partyBaseCurr.party3 || 0,
-      party4BaseDelta: partyBaseCurr.party4 || 0,
-      party5BaseDelta: partyBaseCurr.party5 || 0
-    },
-    gapHours,
+    bol24h,
+    globalEvent,
+    serverTrendPct,
+    gapHours: globalGapHours,
+    gapMinutes: Math.round(globalGapHours * 60),
+    currCutDateMs,
     alerts
   };
 }
 
-// --- BUILD COLOR-CODED ANSI PARTY PERFORMANCE PANEL ---
-function buildPartyComparisonAnsiBlock(partyComparisons) {
+// --- BUILD COLOR-CODED ANSI PARTY PERFORMANCE PANEL (WITH %/h AND GLOBAL EVENT FILTER) ---
+function buildPartyComparisonAnsiBlock(dash) {
   const lines = [
-    'PARTY       | BASE  | VS ANT.',
-    '-----------------------------------'
+    'PARTY     |CORTE | %/h  | VS ANT.',
+    '--------------------------------------'
   ];
 
-  for (const pc of partyComparisons) {
+  for (const pc of (dash.partyComparisons || [])) {
     const baseStr = `+${pc.currBase.toFixed(2)}%`.padStart(6, ' ');
+    const rateStr = `${pc.currRate.toFixed(2)}/h`.padStart(6, ' ');
     let icon = '⚪';
     let color = ANSI.GRAY;
-    let trendStr = 'sin ref.';
 
-    if (pc.status === 'severe') {
-      icon = '🔴';
-      color = ANSI.RED;
-      trendStr = pc.currBase <= 0.01 ? 'CAÍDA 0%!' : `${pc.pctChange}% CAÍDA!`;
-    } else if (pc.status === 'warn') {
-      icon = '🟡';
-      color = ANSI.YELLOW;
-      trendStr = `${pc.pctChange}% bajó`;
-    } else if (pc.status === 'surge') {
-      icon = '🔵';
-      color = ANSI.CYAN;
-      trendStr = `+${pc.pctChange}% subió${pc.massBolDetected ? ' (BOL)' : ''}`;
-    } else if (pc.status === 'ok') {
-      icon = '🟢';
-      color = ANSI.GREEN;
-      const sign = pc.pctChange >= 0 ? '+' : '';
-      trendStr = `${sign}${pc.pctChange}% ok`;
-    }
+    if (pc.status === 'severe') { icon = '🔴'; color = ANSI.RED; }
+    else if (pc.status === 'warn') { icon = '🟡'; color = ANSI.YELLOW; }
+    else if (pc.status === 'surge') { icon = '🔵'; color = ANSI.CYAN; }
+    else if (pc.status === 'ok') { icon = '🟢'; color = ANSI.GREEN; }
+    else if (pc.status === 'event_drop') { icon = '⚪'; color = ANSI.GRAY; }
 
-    lines.push(`${icon} ${color}${pc.shortLabel}${ANSI.RESET} |${color}${baseStr}${ANSI.RESET}| ${color}${trendStr}${ANSI.RESET}`);
+    lines.push(`${icon} ${color}${pc.shortLabel}${ANSI.RESET}|${color}${baseStr}${ANSI.RESET}|${color}${rateStr}${ANSI.RESET}|${color}${pc.labelSuffix}${ANSI.RESET}`);
   }
 
   return '```ansi\n' + lines.join('\n') + '\n```';
@@ -679,7 +932,7 @@ function buildTopTableBlock(playersSlice) {
     const lv = String(p.totalLevel);
     const ex = `${(p.masterExp || 0).toFixed(2)}%`.padStart(6, ' ');
     const dlRaw = (p.lastDeltaExp > 0 ? `+${p.lastDeltaExp.toFixed(2)}%` : ' 0.00%').padStart(6, ' ');
-    const bolRaw = p.activeBol ? `💠${p.activeBol.tier}` : ' -  ';
+    const bolRaw = p.activeBol ? p.activeBol.shortTag : ' -  ';
 
     let dl = dlRaw;
     let bol = bolRaw;
@@ -699,7 +952,6 @@ function buildTopTableBlock(playersSlice) {
   if (ansiBlock.length <= 1018) {
     return ansiBlock;
   }
-  // Hard safety fallback: strip ANSI if ever close to Discord's 1024-char field limit
   return '```text\n' + header + buildRows(false) + '\n```';
 }
 
@@ -713,17 +965,34 @@ function buildDiscordReportPayload(dash, officialCut, bolModel) {
     const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : `(\`0.00%\`)`;
     const bolTag = p.activeBol ? ` **[💠 BOL ${p.activeBol.tier}]**` : '';
     const dropTag = (p.droppedSharply && p.lastDeltaExp > 0) ? ' 🔻' : '';
-    return `• **#${p.raceRank} ${p.name}** — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta}${dropTag}${bolTag}`;
+    const b24 = p.bol24hCount > 0 ? ` · \`${p.bol24hCount}x/24h\`` : '';
+    return `• **#${p.raceRank} ${p.name}** — Lvl **${p.totalLevel}** | Exp: **${(p.masterExp || 0).toFixed(2)}%** ${delta}${dropTag}${bolTag}${b24}`;
   });
 
   const topRivals = dash.competitors.slice(0, 5).map(p => {
     const delta = p.lastDeltaExp > 0 ? `(\`+${p.lastDeltaExp.toFixed(2)}%\`)` : `(\`0.00%\`)`;
     const bolTag = p.activeBol ? ` **[💠 BOL ${p.activeBol.tier}]**` : '';
     const dropTag = (p.droppedSharply && p.lastDeltaExp > 0) ? ' 🔻' : '';
-    return `• **#${p.raceRank} ${p.name}** — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}${dropTag}${bolTag}`;
+    const b24 = p.bol24hCount > 0 ? ` · \`${p.bol24hCount}x/24h\`` : '';
+    return `• **#${p.raceRank} ${p.name}** — Lvl **${p.totalLevel}** | Exp: **${p.masterExp.toFixed(2)}%** ${delta}${dropTag}${bolTag}${b24}`;
   });
 
-  const partyComparisonBlock = buildPartyComparisonAnsiBlock(dash.partyComparisons || []);
+  const partyComparisonBlock = buildPartyComparisonAnsiBlock(dash);
+
+  let extraBanner = '';
+  if (dash.globalEvent === 'drop') {
+    extraBanner += `\n📉 *Fin de Evento EXP / Bajón global del servidor (${dash.serverTrendPct}% promedio)*`;
+  } else if (dash.globalEvent === 'surge') {
+    extraBanner += `\n⚡ *Evento EXP / Subida global del servidor (+${dash.serverTrendPct}% promedio)*`;
+  }
+
+  // Compact 24h BOL counter across the 5 parties (shown only if >= 1 BOL detected in last 24h)
+  const b24Parts = (dash.partyComparisons || [])
+    .filter(pc => pc.bol24h > 0)
+    .map(pc => `${pc.label}: **${pc.bol24h}**`);
+  if (b24Parts.length > 0) {
+    extraBanner += `\n💠 **BOLs (24h):** ${b24Parts.join(' • ')}`;
+  }
 
   const top30 = (dash.leaderboard || []).slice(0, 30);
   const top1to15Block = buildTopTableBlock(top30.slice(0, 15));
@@ -748,19 +1017,146 @@ function buildDiscordReportPayload(dash, officialCut, bolModel) {
   const embedColor = myPartySevere ? 0xef4444 : ((alerts.length > 0 || anyPartySevere) ? 0xf59e0b : 0x10b981);
 
   const cutsLearned = (bolModel && bolModel.cutsLearned) || 0;
-  const thrPct = Math.round((((bolModel && bolModel.calibratedThresholds && bolModel.calibratedThresholds.minRatio) || 1.14) - 1) * 100);
+  const thrPct = Math.round((((bolModel && bolModel.calibratedThresholds && bolModel.calibratedThresholds.minRatio) || 1.135) - 1) * 100);
+  const windowStr = dash.gapMinutes > 0 && dash.gapMinutes < 600 ? ` • ⏱️ **${dash.gapMinutes} min**` : '';
 
   return {
     username: 'MU Race Command Center',
     embeds: [{
       title: `🔥 Reporte Táctico de Carrera — Rumbo a Nivel 1800`,
       color: embedColor,
-      description: `Corte Oficial Web: **\`${officialCut}\`** • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**\n${partyComparisonBlock}`,
+      description: `Corte Oficial Web: **\`${officialCut}\`**${windowStr} • Promedio Party: **Lvl ${avgLvl} (${avgExp}%)**\n${partyComparisonBlock}${extraBanner}`,
       fields,
       footer: { text: `Mu Race Command Center • 100% Autónomo • 🧠 BOL Auto-Aprendizaje: ${cutsLearned} cortes (umbral +${thrPct}%)` },
       timestamp: new Date().toISOString()
     }]
   };
+}
+
+// --- LOCAL CSV AUDIT LOG + SHARED GOOGLE SHEET PUSH ---
+function buildAuditExportData(dash, officialCut, bolModel) {
+  const nowIso = new Date().toISOString();
+  const statusByParty = {};
+  const pcMap = {};
+  for (const pc of (dash.partyComparisons || [])) {
+    statusByParty[pc.id] = pc.labelSuffix || pc.status;
+    pcMap[pc.id] = pc;
+  }
+
+  const included = new Map();
+  for (const p of (dash.leaderboard || []).slice(0, 30)) {
+    included.set(p.name.toLowerCase(), p);
+  }
+  for (const p of (dash.leaderboard || [])) {
+    if (p.partyId && !included.has(p.name.toLowerCase())) {
+      included.set(p.name.toLowerCase(), p);
+    }
+  }
+  const rowsList = Array.from(included.values()).sort((a, b) => a.raceRank - b.raceRank);
+
+  const detailRows = rowsList.map(p => [
+    nowIso,
+    officialCut,
+    p.classCutTime || officialCut,
+    p.exactMinutes || dash.gapMinutes || 60,
+    p.raceRank,
+    p.name,
+    p.category || '-',
+    getPartyLabel(p.partyId),
+    p.totalLevel,
+    Number((p.masterExp || 0).toFixed(2)),
+    Number((p.lastDeltaExp || 0).toFixed(2)),
+    Number((p.hourlyRate || 0).toFixed(2)),
+    Number((p.partyBaseRate || 0).toFixed(2)),
+    Number((p.modelAdjRatio || 1).toFixed(3)),
+    p.activeBol ? p.activeBol.tier : '-',
+    p.bol24hCount || 0,
+    p.partyId ? (statusByParty[p.partyId] || '-') : '-'
+  ]);
+
+  const liveTop30Rows = (dash.leaderboard || []).slice(0, 30).map(p => [
+    p.raceRank,
+    p.name,
+    p.category || '-',
+    getPartyLabel(p.partyId),
+    p.totalLevel,
+    Number((p.masterExp || 0).toFixed(2)),
+    Number((p.lastDeltaExp || 0).toFixed(2)),
+    Number((p.hourlyRate || 0).toFixed(2)),
+    Number((p.partyBaseRate || 0).toFixed(2)),
+    Number((p.modelAdjRatio || 1).toFixed(3)),
+    p.activeBol ? p.activeBol.tier : '-',
+    p.bol24hCount || 0,
+    p.exactMinutes || dash.gapMinutes || 60,
+    officialCut
+  ]);
+
+  const getPcTriple = (id) => {
+    const c = pcMap[id];
+    if (!c) return [0, 0, ''];
+    return [Number(c.currBase.toFixed(2)), Number(c.currRate.toFixed(2)), c.pctChange !== null ? c.pctChange : ''];
+  };
+
+  const thrPct = Math.round((((bolModel && bolModel.calibratedThresholds && bolModel.calibratedThresholds.minRatio) || 1.135) - 1) * 100);
+  const partySummaryRow = [
+    nowIso,
+    officialCut,
+    dash.gapMinutes || 60,
+    ...getPcTriple('myParty'),
+    ...getPcTriple('rival'),
+    ...getPcTriple('party3'),
+    ...getPcTriple('party4'),
+    ...getPcTriple('party5'),
+    dash.serverTrendPct || 0,
+    dash.globalEvent || 'normal',
+    thrPct,
+    (bolModel && bolModel.cutsLearned) || 0
+  ];
+
+  return { officialCut, partySummaryRow, detailRows, liveTop30Rows };
+}
+
+function appendLocalCsvAudit(exportData) {
+  try {
+    const header = 'Fecha_ISO,Corte_Oficial,Corte_Raza,Min_Reales,Rank,Personaje,Raza,Party,Nivel,Exp%,Delta_Corte%,Tasa_Hora%/h,Base_Party%/h,Ratio_Modelo,BOL,BOL_24h,Estado_Party';
+    if (!fs.existsSync(CSV_AUDIT_FILE)) {
+      fs.writeFileSync(CSV_AUDIT_FILE, '\uFEFF' + header + '\n', 'utf8');
+    } else {
+      // Avoid duplicating the same cut if retrying Discord delivery
+      const tail = fs.readFileSync(CSV_AUDIT_FILE, 'utf8').slice(-4096);
+      if (tail.includes(`"${exportData.officialCut}"`) || tail.includes(`,${exportData.officialCut},`)) {
+        return;
+      }
+    }
+    const esc = (v) => {
+      const s = String(v === null || v === undefined ? '' : v);
+      return (s.includes(',') || s.includes('"') || s.includes('\n')) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const csvLines = exportData.detailRows.map(row => row.map(esc).join(',')).join('\n') + '\n';
+    fs.appendFileSync(CSV_AUDIT_FILE, csvLines, 'utf8');
+  } catch (err) {
+    log(`⚠️ Error escribiendo cuts-audit.csv: ${err.message}`);
+  }
+}
+
+async function pushToGoogleSheets(exportData) {
+  const cfg = loadSheetsConfig();
+  if (!cfg) return;
+  try {
+    const res = await fetchWithTimeout(cfg.webhookUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret: cfg.secret, ...exportData })
+    }, 15000);
+    if (res.ok) {
+      log(`📊 Google Sheet sincronizado automáticamente (Corte ${exportData.officialCut}, ${exportData.detailRows.length} filas).`);
+    } else {
+      log(`⚠️ Google Sheet HTTP ${res.status} (revisar Apps Script / URL).`);
+    }
+  } catch (err) {
+    log(`⚠️ Error sincronizando Google Sheet: ${err.message}`);
+  }
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
@@ -833,7 +1229,6 @@ async function checkPvpRadar() {
 
     savePvpRadarState({ lastCut: cutTime, prevServers: newServers });
 
-    // Optional sync to Render if configured
     if (REMOTE_SYNC_URL) {
       fetch(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/rival-locations`, {
         method: 'POST',
@@ -842,7 +1237,6 @@ async function checkPvpRadar() {
       }).catch(() => {});
     }
 
-    // Minimalist PvP Discord Alert
     if (newlyEnteredPvp.length > 0 && DISCORD_WEBHOOK_URL) {
       const alertLines = newlyEnteredPvp.map(it =>
         `• **${it.name}** → 🔴 **${it.server}** | Mapa: **${it.map}**`
@@ -892,7 +1286,7 @@ async function run() {
     log(`🔁 Reintentando envío pendiente a Discord para el corte ${officialCut}...`);
   }
 
-  // 2. New cut detected on 'elf'! Fetch remaining 15 classes politely AND verify their cut timestamps match
+  // 2. New cut detected on 'elf'! Fetch remaining 15 classes politely AND capture exact per-class timestamps
   const map = new Map();
   const fetchedClasses = new Set(['elf']);
   const classCutTimes = { elf: officialCut };
@@ -926,7 +1320,7 @@ async function run() {
     return;
   }
 
-  // CRITICAL TIMESTAMP SYNC GUARD (with 12-minute max wait timeout so a stuck MTM class cache NEVER freezes reports forever):
+  // CRITICAL TIMESTAMP SYNC GUARD (12-minute max wait timeout so a stuck MTM class cache NEVER freezes reports)
   const officialDate = parseWebCutDate(officialCut);
   const staleClasses = required.filter(c => {
     const cTime = classCutTimes[c];
@@ -946,7 +1340,7 @@ async function run() {
       log(`⏳ MTM sigue regenerando cachés (${Math.round(waitedMin)}/12 min): ${staleClasses.join(', ')} aún rezagadas respecto a ${officialCut}. Esperando...`);
       return;
     }
-    log(`⚠️ Pasaron 12 min y ${staleClasses.join(', ')} siguen rezagadas; publicando corte ${officialCut} de todas formas para no perder reportes.`);
+    log(`⚠️ Pasaron 12 min y ${staleClasses.join(', ')} siguen rezagadas; publicando corte ${officialCut} de todas formas.`);
   }
   firstSeenNewCutAt = 0;
   firstSeenNewCutValue = null;
@@ -966,7 +1360,7 @@ async function run() {
 
   const top100AndClasses = all.filter(p => p.raceRank <= 100 || p.classRank <= 10);
 
-  // Deduplicate previous snapshots and find the previous TWO cuts (for EXP drop vs previous cut!)
+  // Deduplicate previous snapshots and find the previous TWO cuts
   const uniqueSnaps = [];
   const seen = new Set();
   for (const s of (localHist.snapshots || [])) {
@@ -981,15 +1375,15 @@ async function run() {
   // Load & bootstrap Adaptive Self-Improving BOL Model BEFORE classifying current cut
   const bolModel = ensureBootstrappedBolModel(localHist, officialCut);
 
-  // Compute complete analytics LOCALLY (Zero Render dependency!)
-  const dash = computeLocalDashboardState(top100AndClasses, prevSnap, prevPrevSnap, officialCut, bolModel);
+  // Compute Precision Analytics LOCALLY
+  const dash = computeLocalDashboardState(top100AndClasses, prevSnap, prevPrevSnap, officialCut, classCutTimes, bolModel);
 
-  // Persist snapshot locally in data/history.json (NOTE: lastDiscordNotifiedCut is ONLY updated AFTER Discord returns 2xx!)
+  // Persist snapshot locally in data/history.json (including per-class timestamps & category!)
   const alreadyNotified = (lastSentDiscordCut === officialCut) || (localHist.lastDiscordNotifiedCut === officialCut);
   const compact = {};
   top100AndClasses.forEach(p => {
     compact[p.name.toLowerCase()] = {
-      name: p.name, totalLevel: p.totalLevel, masterLevel: p.masterLevel,
+      name: p.name, category: p.category, totalLevel: p.totalLevel, masterLevel: p.masterLevel,
       masterExp: p.masterExp, score: p.score, raceRank: p.raceRank
     };
   });
@@ -997,6 +1391,7 @@ async function run() {
     localHist.snapshots.push({
       timestamp: new Date().toISOString(),
       webUpdateTime: officialCut,
+      classCutTimes: { ...classCutTimes },
       players: compact
     });
   }
@@ -1005,13 +1400,29 @@ async function run() {
   localHist.lastFetchAt = new Date().toISOString();
   saveLocalHistory(localHist);
 
-  // Feed current cut into the self-learning BOL model for FUTURE cuts and persist!
+  // Update BOL learning model, 24h BOL log, and partial-BOL excess memory for NEXT cut
+  recordBolEvents(bolModel, officialCut, dash.currCutDateMs, dash.leaderboard);
+  if (!bolModel.lastExcess) bolModel.lastExcess = {};
+  for (const p of dash.leaderboard) {
+    if (p.partyId && !p.isStaleClass) {
+      bolModel.lastExcess[p.name.toLowerCase()] = {
+        cutId: officialCut,
+        ts: dash.currCutDateMs,
+        adjRatio: p.modelAdjRatio || 1.0
+      };
+    }
+  }
   if (prevSnap && prevSnap.players) {
-    learnFromCut(bolModel, officialCut, prevSnap.players, compact, dash.gapHours);
+    learnFromCut(bolModel, officialCut, prevSnap, compact, classCutTimes, dash.gapHours);
   }
   saveBolLearning(bolModel);
 
-  // Optional best-effort push to Render (if REMOTE_SYNC_URL is set and Render is online)
+  // Export to local CSV audit backup AND shared Google Sheet (non-blocking if not configured)
+  const exportData = buildAuditExportData(dash, officialCut, bolModel);
+  appendLocalCsvAudit(exportData);
+  await pushToGoogleSheets(exportData);
+
+  // Optional best-effort push to Render (if REMOTE_SYNC_URL is set)
   if (REMOTE_SYNC_URL) {
     try {
       await fetchWithTimeout(`${REMOTE_SYNC_URL.replace(/\/$/, '')}/api/ingest`, {
@@ -1042,7 +1453,7 @@ async function run() {
         }
         const errText = await discordRes.text().catch(() => '');
         log(`⚠️ Discord webhook error (intento ${attempt}/3, HTTP ${discordRes.status}): ${errText.slice(0, 200)}`);
-        if (discordRes.status === 400) break; // Bad payload won't succeed on immediate retry
+        if (discordRes.status === 400) break;
       } catch (err) {
         log(`⚠️ Discord network/timeout error (intento ${attempt}/3): ${err.message}`);
       }
@@ -1080,18 +1491,21 @@ function runDryTest() {
 
   const model = createDefaultBolLearning();
   for (let i = 1; i < snaps.length - 1; i++) {
-    learnFromCut(model, snaps[i].webUpdateTime, snaps[i - 1].players, snaps[i].players, getCutGapHours(snaps[i - 1], snaps[i]));
+    learnFromCut(model, snaps[i].webUpdateTime, snaps[i - 1], snaps[i].players, snaps[i].classCutTimes || null, getCutGapHours(snaps[i - 1], snaps[i]));
   }
 
   const topPlayers = Object.values(currSnap.players)
     .sort((a, b) => (a.raceRank || 999) - (b.raceRank || 999));
 
-  const dash = computeLocalDashboardState(topPlayers, prevSnap, prevPrevSnap, currSnap.webUpdateTime, model);
+  const dash = computeLocalDashboardState(topPlayers, prevSnap, prevPrevSnap, currSnap.webUpdateTime, currSnap.classCutTimes || null, model);
   const payload = buildDiscordReportPayload(dash, currSnap.webUpdateTime, model);
+  const exportData = buildAuditExportData(dash, currSnap.webUpdateTime, model);
   const embed = payload.embeds[0];
 
-  console.log('=== DRY-RUN VERIFICATION (NO DISCORD SENT) ===');
+  console.log('=== DRY-RUN VERIFICATION v2 (NO DISCORD / NO SHEETS SENT) ===');
   console.log('Cuts learned:', model.cutsLearned, '| Calibrated thresholds:', JSON.stringify(model.calibratedThresholds));
+  console.log('Global event:', dash.globalEvent, '| Server trend:', dash.serverTrendPct + '%', '| Window:', dash.gapMinutes, 'min');
+  console.log('Sheets export rows -> detail:', exportData.detailRows.length, '| liveTop30:', exportData.liveTop30Rows.length, '| partySummary cols:', exportData.partySummaryRow.length);
   console.log('Embed color:', '0x' + embed.color.toString(16));
   console.log('Description length:', embed.description.length, '(limit 4096)');
   let totalEmbedChars = embed.title.length + embed.description.length + embed.footer.text.length;
@@ -1105,6 +1519,7 @@ function runDryTest() {
   }
   console.log('Total embed chars:', totalEmbedChars, '(limit 6000)');
   console.log('\n--- PREVIEW DESCRIPTION ---\n' + embed.description);
+  console.log('\n--- PREVIEW PARTY ---\n' + embed.fields[0].value);
   console.log('\n--- PREVIEW TOP 1-15 ---\n' + embed.fields[2].value);
   if (embed.fields[3]) console.log('\n--- PREVIEW TOP 16-30 ---\n' + embed.fields[3].value);
   console.log('\n--- FOOTER ---\n' + embed.footer.text);
@@ -1130,7 +1545,7 @@ async function cycle() {
 if (isDryRun) {
   runDryTest();
 } else if (isWatchMode) {
-  log('🔄 MU Auto-Sync [MODO 100% AUTÓNOMO + BOL AUTO-APRENDIZAJE + TOP 30] iniciado (cada ~3 min)...');
+  log('🔄 MU Auto-Sync [PRECISION v2: BOL AUTO-APRENDIZAJE + %/h POR RAZA + TOP 30 + GOOGLE SHEETS] iniciado (cada ~3 min)...');
   cycle().catch(err => log(`❌ Error en ciclo: ${err.message}`));
   setInterval(() => {
     cycle().catch(err => log(`❌ Error en ciclo: ${err.message}`));
