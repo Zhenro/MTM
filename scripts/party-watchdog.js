@@ -27,6 +27,16 @@ function sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function randomBetween(minMs, maxMs) {
   return Math.floor(minMs + Math.random() * (maxMs - minMs));
 }
@@ -147,9 +157,9 @@ function isWafBlocked(res, html) {
 const savedSessions = loadSavedSessions();
 
 async function loginAccount(acc) {
-  const initRes = await fetch('https://webx.muthematrix.com/login', {
+  const initRes = await fetchWithTimeout('https://webx.muthematrix.com/login', {
     headers: { 'User-Agent': UA }
-  });
+  }, 15000);
   const initHtml = await initRes.text();
   if (isWafBlocked(initRes, initHtml)) {
     const err = new Error(`WAF_BLOCKED_LOGIN (${initRes.status})`);
@@ -168,7 +178,7 @@ async function loginAccount(acc) {
   form.append('password', acc.password);
   form.append('submit', 'Ingresar');
 
-  const loginRes = await fetch('https://webx.muthematrix.com/login', {
+  const loginRes = await fetchWithTimeout('https://webx.muthematrix.com/login', {
     method: 'POST',
     redirect: 'manual',
     headers: {
@@ -179,7 +189,7 @@ async function loginAccount(acc) {
       'Referer': 'https://webx.muthematrix.com/login'
     },
     body: form.toString()
-  });
+  }, 15000);
 
   if (loginRes.status === 403 || loginRes.status === 429) {
     const err = new Error(`WAF_BLOCKED_POST (${loginRes.status})`);
@@ -206,9 +216,9 @@ async function fetchUserCpStatus(acc) {
     cookie = await loginAccount(acc);
   }
 
-  let cpRes = await fetch('https://webx.muthematrix.com/usercp', {
+  let cpRes = await fetchWithTimeout('https://webx.muthematrix.com/usercp', {
     headers: { 'User-Agent': UA, 'Cookie': cookie }
-  });
+  }, 15000);
   let html = await cpRes.text();
   if (isWafBlocked(cpRes, html)) {
     const err = new Error(`WAF_BLOCKED_USERCP (${cpRes.status})`);
@@ -220,9 +230,9 @@ async function fetchUserCpStatus(acc) {
   if (!html.includes('Log Out') || !html.includes('usercp_info_text')) {
     await sleep(randomBetween(2000, 4000));
     cookie = await loginAccount(acc);
-    cpRes = await fetch('https://webx.muthematrix.com/usercp', {
+    cpRes = await fetchWithTimeout('https://webx.muthematrix.com/usercp', {
       headers: { 'User-Agent': UA, 'Cookie': cookie }
-    });
+    }, 15000);
     html = await cpRes.text();
     if (isWafBlocked(cpRes, html)) {
       const err = new Error(`WAF_BLOCKED_USERCP_RETRY (${cpRes.status})`);
@@ -354,21 +364,21 @@ async function upsertLiveDiscordBoard(webhookUrl, existingMessageId, orderedResu
 
   if (existingMessageId) {
     try {
-      const res = await fetch(`${webhookUrl}/messages/${existingMessageId}`, {
+      const res = await fetchWithTimeout(`${webhookUrl}/messages/${existingMessageId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
-      });
+      }, 15000);
       if (res.ok) return existingMessageId;
     } catch (e) {}
   }
 
   try {
-    const res = await fetch(`${webhookUrl}?wait=true`, {
+    const res = await fetchWithTimeout(`${webhookUrl}?wait=true`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
-    });
+    }, 15000);
     if (res.ok) {
       const data = await res.json();
       console.log(`📌 Created Live Discord Status Board (Message ID: ${data.id})`);
@@ -385,11 +395,11 @@ async function sendAlertMessage(webhookUrl, username, content, embed) {
   try {
     const body = { username, embeds: [embed] };
     if (content) body.content = content;
-    await fetch(webhookUrl, {
+    await fetchWithTimeout(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    });
+    }, 15000);
   } catch (e) {
     console.error('Error sending Discord alert:', e.message);
   }
