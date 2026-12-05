@@ -1149,10 +1149,15 @@ async function pushToGoogleSheets(exportData) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret: cfg.secret, ...exportData })
     }, 15000);
-    if (res.ok) {
+    const txt = await res.text().catch(() => '');
+    let parsed = null;
+    try { parsed = JSON.parse(txt); } catch (e) {}
+    if (res.ok && parsed && parsed.ok) {
       log(`📊 Google Sheet sincronizado automáticamente (Corte ${exportData.officialCut}, ${exportData.detailRows.length} filas).`);
+    } else if (txt.includes('accounts.google.com')) {
+      log(`⚠️ Google Sheet bloqueado por permisos: en Apps Script cambia "Quién tiene acceso" a "Cualquier persona" (Anyone).`);
     } else {
-      log(`⚠️ Google Sheet HTTP ${res.status} (revisar Apps Script / URL).`);
+      log(`⚠️ Google Sheet error HTTP ${res.status}: ${txt.slice(0, 140)}`);
     }
   } catch (err) {
     log(`⚠️ Error sincronizando Google Sheet: ${err.message}`);
