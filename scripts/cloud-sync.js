@@ -868,7 +868,7 @@ function computeLocalDashboardState(topPlayers, prevSnap, prevPrevSnap, currCutT
       }
     }
 
-    for (const r of enriched.slice(0, 30)) {
+    for (const r of enriched.slice(0, 50)) {
       if (r.isParty) continue;
       const prevR = prevSnap.players[r.name.toLowerCase()];
       if (!prevR) continue;
@@ -994,18 +994,26 @@ function buildDiscordReportPayload(dash, officialCut, bolModel) {
     extraBanner += `\n💠 **BOLs (24h):** ${b24Parts.join(' • ')}`;
   }
 
-  const top30 = (dash.leaderboard || []).slice(0, 30);
-  const top1to15Block = buildTopTableBlock(top30.slice(0, 15));
-  const top16to30Block = top30.length > 15 ? buildTopTableBlock(top30.slice(15, 30)) : null;
+  const top50 = (dash.leaderboard || []).slice(0, 50);
+  const top1to15Block = buildTopTableBlock(top50.slice(0, 15));
+  const top16to30Block = top50.length > 15 ? buildTopTableBlock(top50.slice(15, 30)) : null;
+  const top31to40Block = top50.length > 30 ? buildTopTableBlock(top50.slice(30, 40)) : null;
+  const top41to50Block = top50.length > 40 ? buildTopTableBlock(top50.slice(40, 50)) : null;
 
   const fields = [
     { name: '🛡️ Mi Party (5 Integrantes)', value: partyLines.join('\n') || 'Sin datos' },
     { name: '⚔️ Rivales Directos Cercanos', value: topRivals.join('\n') || 'Sin datos' },
-    { name: '🏆 Tabla Top 30 de la Carrera (#1–#15) (🛡️=Party | ⚔️=Rival)', value: top1to15Block }
+    { name: '🏆 Tabla Top 50 de la Carrera (#1–#15) (🛡️=Party | ⚔️=Rival)', value: top1to15Block }
   ];
 
   if (top16to30Block) {
-    fields.push({ name: '🏆 Continuación Top 30 (#16–#30)', value: top16to30Block });
+    fields.push({ name: '🏆 Continuación Top 50 (#16–#30)', value: top16to30Block });
+  }
+  if (top31to40Block) {
+    fields.push({ name: '🏆 Continuación Top 50 (#31–#40)', value: top31to40Block });
+  }
+  if (top41to50Block) {
+    fields.push({ name: '🏆 Continuación Top 50 (#41–#50)', value: top41to50Block });
   }
 
   if (alerts.length > 0) {
@@ -1044,7 +1052,7 @@ function buildAuditExportData(dash, officialCut, bolModel) {
   }
 
   const included = new Map();
-  for (const p of (dash.leaderboard || []).slice(0, 30)) {
+  for (const p of (dash.leaderboard || []).slice(0, 50)) {
     included.set(p.name.toLowerCase(), p);
   }
   for (const p of (dash.leaderboard || [])) {
@@ -1074,7 +1082,7 @@ function buildAuditExportData(dash, officialCut, bolModel) {
     p.partyId ? (statusByParty[p.partyId] || '-') : '-'
   ]);
 
-  const liveTop30Rows = (dash.leaderboard || []).slice(0, 30).map(p => [
+  const liveTop30Rows = (dash.leaderboard || []).slice(0, 50).map(p => [
     p.raceRank,
     p.name,
     p.category || '-',
@@ -1550,7 +1558,7 @@ async function cycle() {
 if (isDryRun) {
   runDryTest();
 } else if (isWatchMode) {
-  log('🔄 MU Auto-Sync [PRECISION v2: BOL AUTO-APRENDIZAJE + %/h POR RAZA + TOP 30 + GOOGLE SHEETS] iniciado (cada ~3 min)...');
+  log('🔄 MU Auto-Sync [PRECISION v2: BOL AUTO-APRENDIZAJE + %/h POR RAZA + TOP 50 + GOOGLE SHEETS] iniciado (cada ~3 min)...');
   cycle().catch(err => log(`❌ Error en ciclo: ${err.message}`));
   setInterval(() => {
     cycle().catch(err => log(`❌ Error en ciclo: ${err.message}`));
